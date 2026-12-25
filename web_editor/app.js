@@ -424,9 +424,37 @@ async function spritesPage(){
   let meta=await api("/api/sprites/metasprites"); if(seq!==viewSeq) return;
   const rgbOf=hex=>cat.palette[parseInt(hex,16)&63]||[0,0,0];
   let curChar=meta.characters[spriteCharIdx]||meta.characters[0];
+  spritePal0=[...curChar.pal0];
+  spritePal1=[...curChar.pal1];
   const curPoses=()=>curChar.pose_set==="victory"?(meta.victory_poses||[]):meta.poses;
   let rawPairTiles=[];
   let sheetTiles=[];
+
+  // Visual 64-color NES hardware palette popover picker (replaces buggy transparent <select>)
+  let openColorPop=null;
+  const closeColorPop=()=>{if(openColorPop){openColorPop.remove();openColorPop=null;}};
+  function openNesColorPicker(anchorEl, currentHex, onPick){
+    closeColorPop();
+    const pop=E("div","nes-color-pop");
+    const curVal=parseInt(currentHex,16)&63;
+    for(let k=0;k<64;k++){
+      const hex=k.toString(16).toUpperCase().padStart(2,"0");
+      const c=cat.palette[k]||[0,0,0];
+      const b=btn("",()=>{onPick(hex); closeColorPop();},k===curVal?"chosen":"");
+      b.title="NES $"+hex+" · RGB("+c.join(",")+")";
+      b.style.backgroundColor="rgb("+c.join(",")+")";
+      pop.append(b);
+    }
+    document.body.append(pop);
+    const r=anchorEl.getBoundingClientRect();
+    const pw=pop.offsetWidth||410, ph=pop.offsetHeight||130;
+    const left=Math.max(8,Math.min(window.innerWidth-pw-8,r.left));
+    const top=(r.bottom+ph+10<window.innerHeight)?(r.bottom+6):Math.max(8,r.top-ph-6);
+    pop.style.left=left+"px"; pop.style.top=top+"px";
+    openColorPop=pop;
+    const onDocDown=e=>{if(!pop.contains(e.target)&&!anchorEl.contains(e.target)){closeColorPop();document.removeEventListener("pointerdown",onDocDown);}};
+    setTimeout(()=>document.addEventListener("pointerdown",onDocDown),0);
+  }
 
   const getTile=(baseBank,rawArr,t)=>project.chr[String(baseBank*64+t)]||rawArr[t]||new Array(64).fill(0);
 
@@ -505,27 +533,43 @@ async function spritesPage(){
     }
   }
 
-  function makePalRow(targetArr, container, labelPrefix){
+  function makePalRow(targetArr, container, labelPrefix, onChange){
     container.replaceChildren();
     for(let i=0;i<4;i++){
-      const sw=E("span","sw"); sw.style.backgroundColor="rgb("+rgbOf(targetArr[i]).join(",")+")";
-      const sel=select(cat.palette.map((c,k)=>[k.toString(16).toUpperCase().padStart(2,"0"),k.toString(16).toUpperCase().padStart(2,"0")]),targetArr[i],v=>{
-        targetArr[i]=v; sw.style.backgroundColor="rgb("+rgbOf(v).join(",")+")";
-        rebuildSwatches(); redrawCharacter();
-      });
-      container.append(add(E("div","sprite-pal-slot"),E("small","hint",i===0?"0":labelPrefix+i),sw,sel));
+      const slot=E("button","sprite-pal-slot"); slot.type="button";
+      const sw=E("span","sw"); sw.style.backgroundColor=i===0?"#151f29":"rgb("+rgbOf(targetArr[i]).join(",")+")";
+      const hx=E("span","hex-lbl",i===0?"TRANS":"$"+targetArr[i]);
+      slot.append(E("small","hint",i===0?"0":labelPrefix+i),sw,hx);
+      if(i===0){slot.disabled=true; slot.title="Index 0 : toujours transparent sur NES";}
+      else{
+        slot.title="Cliquer pour choisir une couleur NES 2C02";
+        slot.onclick=()=>openNesColorPicker(slot, targetArr[i], v=>{
+          targetArr[i]=v;
+          sw.style.backgroundColor="rgb("+rgbOf(v).join(",")+")";
+          hx.textContent="$"+v;
+          if(onChange) onChange();
+        });
+      }
+      container.append(slot);
     }
   }
   function rebuildSwatches(){
     swBox.replaceChildren();
-    const names=["0 · Gomme (transparent)","1 · Contour / cheveux","2 · Couleur (short / détail)","3 · Peau / clair"];
+    const names=["0 · Gomme","1 · Contour","2 · Détail","3 · Peau"];
     for(let i=0;i<4;i++){
-      const c=rgbOf(spritePal1[i]);
-      const lum=c[0]*0.299+c[1]*0.587+c[2]*0.114;
-      const b=btn(String(i),()=>{spriteColor=i; for(const ch of swBox.children)ch.classList.toggle("chosen",+ch.dataset.idx===i)},i===spriteColor?"chosen":"");
-      b.dataset.idx=String(i); b.title=names[i];
-      b.style.backgroundColor=i===0?"#151f29":"rgb("+c.join(",")+")";
-      b.style.color=(i===0||lum<=135)?"#fff":"#000";
+      const c1=rgbOf(spritePal1[i]), c0=rgbOf(spritePal0[i]);
+      const chip=E("span","brush-chip");
+      if(i===0){
+        chip.style.background="repeating-conic-gradient(#334155 0% 25%, #0f172a 0% 50%) 50% / 10px 10px";
+      }else{
+        chip.style.background="linear-gradient(135deg, rgb("+c1.join(",")+") 50%, rgb("+c0.join(",")+") 50%)";
+      }
+      const b=add(E("button","brush-btn"+(i===spriteColor?" chosen":"")), chip, E("span","",names[i]));
+      b.type="button"; b.dataset.idx=String(i);
+      b.onclick=()=>{
+        spriteColor=i;
+        for(const ch of swBox.children) ch.classList.toggle("chosen",+ch.dataset.idx===i);
+      };
       swBox.append(b);
     }
   }
@@ -553,8 +597,8 @@ async function spritesPage(){
     const r=await api("/api/sprite/pair/"+curChar.bank+"/tiles");
     if(seq!==viewSeq) return;
     rawPairTiles=r.tiles;
-    makePalRow(spritePal1, pal1Bar, "Peau ");
-    makePalRow(spritePal0, pal0Bar, "Short ");
+    makePalRow(spritePal1, pal1Bar, "Peau ", ()=>{rebuildSwatches(); redrawCharacter();});
+    makePalRow(spritePal0, pal0Bar, "Short ", ()=>{rebuildSwatches(); redrawCharacter();});
     rebuildSwatches();
     redrawCharacter();
   }
@@ -639,49 +683,69 @@ async function spritesPage(){
     c.toBlob(b=>download(curChar.id+"_pose_"+String(pose.id).padStart(2,"0")+".png",b));
   });
   const impPoseInput=E("input"); impPoseInput.type="file"; impPoseInput.accept="image/png,image/jpeg,image/webp";
-  impPoseInput.onchange=async()=>{
-    if(!impPoseInput.files[0]) return;
+  let convRemoveBg=true, convBgTol=38, convFitMode="silhouette", convAutoProp=false;
+  const convTolLbl=E("small","hint","Tolérance fond : 38");
+  const convTolRng=E("input"); convTolRng.type="range"; convTolRng.min=12; convTolRng.max=95; convTolRng.value=38;
+  convTolRng.oninput=()=>{convBgTol=+convTolRng.value; convTolLbl.textContent="Tolérance fond : "+convBgTol;};
+  const convFitSel=select([
+    ["silhouette","Ajuster à la silhouette du joueur"],
+    ["contain","Centrer dans la pose (proportions conservées)"],
+    ["stretch","Étirer sur tout le cadre de la pose"]
+  ], convFitMode, v=>{convFitMode=v;});
+  const convPoseBtn=btn("🖼️ Convertir l'image en sprite NES",async()=>{
+    if(!impPoseInput.files[0]){status("Choisis d'abord une image PNG/JPEG/WebP.","warn");return;}
+    convPoseBtn.disabled=true;
+    status("Conversion intelligente de l'image en sprite NES 2C02…");
     try{
       const plist=curPoses();
       const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
-      const im=await img(await fileURL(impPoseInput.files[0]));
-      const c=E("canvas"); c.width=pose.width; c.height=pose.height;
-      const g=c.getContext("2d"); g.imageSmoothingEnabled=false; g.drawImage(im,0,0,pose.width,pose.height);
-      const data=g.getImageData(0,0,pose.width,pose.height).data;
-      const pals=[spritePal0.map(rgbOf), spritePal1.map(rgbOf), spritePal0.map(rgbOf), spritePal1.map(rgbOf)];
-      const touched=new Map();
-      for(let y=0;y<pose.height;y++) for(let x=0;x<pose.width;x++){
-        const hit=hitPose(pose,x,y); if(!hit) continue;
-        if(!touched.has(hit.sp.tile)) touched.set(hit.sp.tile, Array.from(getTile(curChar.bank,rawPairTiles,hit.sp.tile)));
-        const off=(y*pose.width+x)*4;
-        let v=0;
-        if(data[off+3]>=128){
-          const pal=pals[hit.sp.pal&3];
-          let best=1, bestD=1e9;
-          for(let ci=1;ci<4;ci++){
-            const d=(data[off]-pal[ci][0])**2+(data[off+1]-pal[ci][1])**2+(data[off+2]-pal[ci][2])**2;
-            if(d<bestD){bestD=d; best=ci;}
-          }
-          const d0=(data[off]-13)**2+(data[off+1]-21)**2+(data[off+2]-29)**2;
-          v=(d0<400 && d0<bestD)?0:best;
-        }
-        touched.get(hit.sp.tile)[hit.ty*8+hit.tx]=v;
+      const dataUrl=await fileURL(impPoseInput.files[0]);
+      // Save undo snapshot before applying converted sprite
+      const snap={};
+      for(let t=0;t<128;t++){const k=String(curChar.bank*64+t); snap[k]=project.chr[k]?[...project.chr[k]]:null;}
+      const curTiles=Array.from({length:128},(_,t)=>Array.from(getTile(curChar.bank,rawPairTiles,t)));
+      const res=await api("/api/sprites/convert-image",{
+        image:dataUrl, bank:curChar.bank, mode:"pose",
+        pose_id:pose.id, pose_set:curChar.pose_set||"match",
+        pal0:spritePal0, pal1:spritePal1, tiles:curTiles,
+        remove_bg:convRemoveBg, bg_tolerance:convBgTol, fit_mode:convFitMode
+      });
+      if(seq!==viewSeq) return;
+      let finalTiles=res.tiles;
+      let extraMsg="";
+      if(convAutoProp){
+        const prop=await api("/api/sprites/propagate",{bank:curChar.bank,source_pose_id:pose.id,pose_set:curChar.pose_set||"match",tiles:finalTiles});
+        if(seq!==viewSeq) return;
+        finalTiles=prop.tiles;
+        extraMsg=" + "+prop.poses_updated+" animations générées";
       }
-      let cnt=0;
+      spriteGenUndo={bank:curChar.bank,poseName:"Import image ("+pose.name+")",snap};
       edit(p=>{
         p.expert=true;
-        for(const [tid,arr] of touched.entries()){
-          const key=String(curChar.bank*64+tid);
-          if(arr.every((v,i)=>v===rawPairTiles[tid][i])) delete p.chr[key];
-          else {p.chr[key]=arr; cnt++;}
+        for(let t=0;t<128;t++){
+          const k=String(curChar.bank*64+t);
+          const arr=finalTiles[t];
+          if(arr.every((v,i)=>v===rawPairTiles[t][i])) delete p.chr[k];
+          else p.chr[k]=arr;
         }
       });
       redrawCharacter();
       if(spriteSheetBank===curChar.bank) redrawSheet();
-      status("PNG importé sur "+pose.name+" ("+cnt+" tuile(s) modifiée(s)). Clique « ✨ Générer toutes les animations » pour propager.","ok");
+      status("✅ Image convertie sur « "+pose.name+" » ("+res.updated_tiles+" tuiles"+(res.bg_removed?" · fond supprimé auto":"")+extraMsg+").","ok");
     }catch(err){status(err.message,"error");}
-    impPoseInput.value="";
-  };
+    finally{convPoseBtn.disabled=false; undoGenBtn.disabled=!(spriteGenUndo && spriteGenUndo.bank===curChar.bank);}
+  },"primary");
+  const convBox=add(E("div","sprite-conv-box"),
+    E("b","","🖼️ Convertir une image en sprite NES"),
+    field("Image source (PNG, JPEG, WebP — photo, dessin ou pixel art)", impPoseInput),
+    add(E("div","half"),
+      field("Ajustement", convFitSel),
+      add(E("div","field"), convTolLbl, convTolRng)
+    ),
+    checkbox("Supprimer automatiquement le fond uni (détection bordures)", convRemoveBg, v=>{convRemoveBg=v;}),
+    checkbox("Propager automatiquement à toutes les animations après conversion", convAutoProp, v=>{convAutoProp=v;}),
+    add(E("div","toolbar"), convPoseBtn)
+  );
   const restPoseBtn=btn("Restaurer cette pose",()=>{
     const plist=curPoses();
     const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
@@ -712,7 +776,7 @@ async function spritesPage(){
         field("Palette aperçu — Corps / Peau (OAM Pal 1)", pal1Bar),
         field("Palette aperçu — Short / Maillot (OAM Pal 0)", pal0Bar),
         add(E("div","toolbar"), expPoseBtn, restPoseBtn, restCharBtn),
-        field("Importer un PNG sur cette pose (redimensionné automatiquement)", impPoseInput)
+        convBox
       )
     ),
     poseStripLbl,
@@ -748,13 +812,15 @@ async function spritesPage(){
   }
   function rebuildSheetSw(){
     sheetSw.replaceChildren();
+    const names=["0 · Gomme","1 · Couleur 1","2 · Couleur 2","3 · Couleur 3"];
     for(let i=0;i<4;i++){
       const c=rgbOf(spriteSheetPal[i]);
-      const lum=c[0]*0.299+c[1]*0.587+c[2]*0.114;
-      const b=btn(String(i),()=>{spriteSheetColor=i; for(const ch of sheetSw.children)ch.classList.toggle("chosen",+ch.dataset.idx===i)},i===spriteSheetColor?"chosen":"");
-      b.dataset.idx=String(i);
-      b.style.backgroundColor="rgb("+c.join(",")+")";
-      b.style.color=lum>135?"#000":"#fff";
+      const chip=E("span","brush-chip");
+      if(i===0) chip.style.background="repeating-conic-gradient(#334155 0% 25%, #0f172a 0% 50%) 50% / 10px 10px";
+      else chip.style.backgroundColor="rgb("+c.join(",")+")";
+      const b=add(E("button","brush-btn"+(i===spriteSheetColor?" chosen":"")), chip, E("span","",names[i]));
+      b.type="button"; b.dataset.idx=String(i);
+      b.onclick=()=>{spriteSheetColor=i; for(const ch of sheetSw.children)ch.classList.toggle("chosen",+ch.dataset.idx===i);};
       sheetSw.append(b);
     }
   }
@@ -762,14 +828,7 @@ async function spritesPage(){
     const r=await api("/api/sprite/pair/"+spriteSheetBank+"/tiles");
     if(seq!==viewSeq) return;
     sheetTiles=r.tiles;
-    sheetPalBar.replaceChildren();
-    for(let i=0;i<4;i++){
-      const sw=E("span","sw"); sw.style.backgroundColor="rgb("+rgbOf(spriteSheetPal[i]).join(",")+")";
-      const sel=select(cat.palette.map((c,k)=>[k.toString(16).toUpperCase().padStart(2,"0"),k.toString(16).toUpperCase().padStart(2,"0")]),spriteSheetPal[i],v=>{
-        spriteSheetPal[i]=v; sw.style.backgroundColor="rgb("+rgbOf(v).join(",")+")"; rebuildSheetSw(); redrawSheet();
-      });
-      sheetPalBar.append(add(E("div","sprite-pal-slot"),E("small","hint",String(i)),sw,sel));
-    }
+    makePalRow(spriteSheetPal, sheetPalBar, "C", ()=>{rebuildSheetSw(); redrawSheet();});
     rebuildSheetSw(); redrawSheet();
   }
   function paintSheet(e){

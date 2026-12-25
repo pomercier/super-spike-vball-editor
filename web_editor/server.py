@@ -1003,6 +1003,183 @@ def sprites_propagate():
     updated_tiles=len(touched_tids)
     return jsonify(bank=bank,tiles=out_tiles,updated_tiles=updated_tiles,poses_updated=poses_updated,head_transferred=head_changed>=4)
 
+@app.post("/api/sprites/convert-image")
+def sprites_convert_image():
+    """Smart Image -> NES Sprite converter:
+    Auto-removes uniform border background (flood-fill), auto-crops subject,
+    preserves aspect ratio onto the target assembled pose (or 128x64 sheet),
+    and quantizes to the real NES 3-color + transparent OAM palettes.
+    """
+    import numpy as np
+    from collections import deque
+
+    obj=request.get_json() or {}
+    im=image_from_data(obj.get("image",""))
+    bank=int(obj.get("bank",64))
+    mode=str(obj.get("mode","pose"))
+    remove_bg=bool(obj.get("remove_bg",True))
+    bg_tol=max(8,min(120,int(obj.get("bg_tolerance",38))))
+    fit_mode=str(obj.get("fit_mode","contain"))  # "contain", "silhouette", "stretch"
+    pal0_hex=obj.get("pal0") or ["0F","06","14","35"]
+    pal1_hex=obj.get("pal1") or ["0F","06","27","35"]
+    pal0_rgb=np.array([PALETTE[int(h,16)&63] for h in pal0_hex],dtype=np.float32)
+    pal1_rgb=np.array([PALETTE[int(h,16)&63] for h in pal1_hex],dtype=np.float32)
+
+    rom=ACTIVE_ROM["rom"]
+    if bank%2!=0 or not 0<=bank<chr_bank_count(rom)-1:raise ValueError("Paire 2 Ko invalide")
+    base_off=HEADER["chr_file_offset"]+bank*1024
+    raw_tiles=[list(decode_tile(rom[base_off+t*16:base_off+(t+1)*16])) for t in range(128)]
+    in_tiles=obj.get("tiles")
+    out_tiles=[list(t) for t in in_tiles] if (isinstance(in_tiles,list) and len(in_tiles)==128) else [list(t) for t in raw_tiles]
+
+    arr=np.array(im.convert("RGBA"),dtype=np.uint8)
+    H,W,_=arr.shape
+    alpha=arr[:,:,3].copy()
+    bg_removed=False
+
+    # 1. Smart border flood-fill background removal when image lacks transparency
+    if remove_bg and int((alpha<128).sum()) < int(H*W*0.05):
+        # Sample border pixels to estimate background color (median of 4 corners + border midpoints)
+        border_pts=np.concatenate([arr[0,:,:3],arr[-1,:,:3],arr[:,0,:3],arr[:,-1,:3]],axis=0)
+        bg_rgb=np.median(border_pts,axis=0).astype(np.float32)
+        dist=np.sqrt(np.sum((arr[:,:,:3].astype(np.float32)-bg_rgb[None,None,:])**2,axis=2))
+        is_bg_cand=dist<=bg_tol
+        vis=np.zeros((H,W),dtype=bool)
+        q=deque()
+        for x in range(W):
+            if is_bg_cand[0,x]: vis[0,x]=True; q.append((0,x))
+            if is_bg_cand[H-1,x]: vis[H-1,x]=True; q.append((H-1,x))
+        for y in range(H):
+            if is_bg_cand[y,0] and not vis[y,0]: vis[y,0]=True; q.append((y,0))
+            if is_bg_cand[y,W-1] and not vis[y,W-1]: vis[y,W-1]=True; q.append((y,W-1))
+        while q:
+            cy,cx=q.popleft()
+            for ny,nx in ((cy-1,cx),(cy+1,cx),(cy,cx-1),(cy,cx+1)):
+                if 0<=ny<H and 0<=nx<W and not vis[ny,nx] and is_bg_cand[ny,nx]:
+                    vis[ny,nx]=True; q.append((ny,nx))
+        if int(vis.sum()) > int(H*W*0.04) and int(vis.sum()) < int(H*W*0.97):
+            alpha[vis]=0
+            bg_removed=True
+
+    arr[:,:,3]=alpha
+    cleaned=Image.fromarray(arr,"RGBA")
+
+    # 2. Auto-crop to subject bounding box (unless stretch mode)
+    nz_y,nz_x=np.where(alpha>=128)
+    if len(nz_y)==0:raise ValueError("Image entièrement transparente après suppression du fond")
+    if fit_mode!="stretch":
+        y0,y1=int(nz_y.min()),int(nz_y.max())+1
+        x0,x1=int(nz_x.min()),int(nz_x.max())+1
+        cleaned=cleaned.crop((x0,y0,x1,y1))
+
+    if mode=="sheet":
+        tw,th=128,64
+        canvas=Image.new("RGBA",(tw,th),(0,0,0,0))
+        if fit_mode=="stretch":
+            res_im=cleaned.resize((tw,th),Image.Resampling.LANCZOS)
+            canvas.paste(res_im,(0,0),res_im)
+        else:
+            sc=min(tw/max(1,cleaned.width),th/max(1,cleaned.height))
+            nw,nh=max(1,int(round(cleaned.width*sc))),max(1,int(round(cleaned.height*sc)))
+            res_im=cleaned.resize((nw,nh),Image.Resampling.LANCZOS)
+            canvas.paste(res_im,((tw-nw)//2,(th-nh)//2),res_im)
+        ca=np.array(canvas,dtype=np.uint8)
+        pal_c=pal1_rgb[1:4]  # indices 1,2,3
+        w_rgb=np.array([0.30,0.59,0.11],dtype=np.float32)
+        touched=set()
+        for t in range(128):
+            tx0,ty0=(t%16)*8,(t//16)*8
+            blk=ca[ty0:ty0+8,tx0:tx0+8]
+            px_out=[]
+            for py in range(8):
+                for px in range(8):
+                    if blk[py,px,3]<128: px_out.append(0)
+                    else:
+                        c=blk[py,px,:3].astype(np.float32)
+                        d=np.sum(((pal_c-c[None,:])**2)*w_rgb[None,:],axis=1)
+                        px_out.append(int(np.argmin(d))+1)
+            if px_out!=out_tiles[t]:
+                out_tiles[t]=px_out; touched.add(t)
+        return jsonify(bank=bank,tiles=out_tiles,updated_tiles=len(touched),bg_removed=bg_removed,subject_size=[cleaned.width,cleaned.height])
+
+    # mode == "pose": map onto selected assembled metasprite pose!
+    pose_id=int(obj.get("pose_id",0))
+    pose_set=str(obj.get("pose_set","match"))
+    match_poses,victory_poses=_decode_metasprite_poses(rom)
+    meta_poses=victory_poses if pose_set=="victory" else match_poses
+    pose=next((p for p in meta_poses if p["id"]==pose_id),meta_poses[0])
+    pw,ph=pose["width"],pose["height"]
+
+    # Determine target box (either active OAM silhouette or full pose box)
+    oam_mask=np.zeros((ph,pw),dtype=bool)
+    orig_sil=np.zeros((ph,pw),dtype=bool)
+    for sp in pose["sprites"]:
+        sx,sy=pose["ox"]+sp["dx"],pose["oy"]+sp["sy"]
+        tile_raw=raw_tiles[sp["tile"]]
+        for py in range(8):
+            for px in range(8):
+                xx,yy=sx+px,sy+py
+                if 0<=xx<pw and 0<=yy<ph:
+                    oam_mask[yy,xx]=True
+                    tx=7-px if sp["hflip"] else px
+                    ty=7-py if sp["vflip"] else py
+                    if tile_raw[ty*8+tx]>0: orig_sil[yy,xx]=True
+
+    if fit_mode=="silhouette" and orig_sil.any():
+        sy_arr,sx_arr=np.where(orig_sil)
+        bx0,bx1=int(sx_arr.min()),int(sx_arr.max())+1
+        by0,by1=int(sy_arr.min()),int(sy_arr.max())+1
+    else:
+        sy_arr,sx_arr=np.where(oam_mask)
+        bx0,bx1=int(sx_arr.min()),int(sx_arr.max())+1
+        by0,by1=int(sy_arr.min()),int(sy_arr.max())+1
+
+    bw,bh=max(1,bx1-bx0),max(1,by1-by0)
+    canvas=Image.new("RGBA",(pw,ph),(0,0,0,0))
+    if fit_mode=="stretch":
+        res_im=cleaned.resize((bw,bh),Image.Resampling.LANCZOS)
+        canvas.paste(res_im,(bx0,by0),res_im)
+    else:
+        sc=min(bw/max(1,cleaned.width),bh/max(1,cleaned.height))
+        nw,nh=max(1,int(round(cleaned.width*sc))),max(1,int(round(cleaned.height*sc)))
+        # Use NEAREST for tiny pixel-art uploads, LANCZOS for larger photos/illustrations
+        resamp=Image.Resampling.NEAREST if (cleaned.width<=pw*2 and cleaned.height<=ph*2) else Image.Resampling.LANCZOS
+        res_im=cleaned.resize((nw,nh),resamp)
+        canvas.paste(res_im,(bx0+(bw-nw)//2,by0+(bh-nh)//2),res_im)
+
+    ca=np.array(canvas,dtype=np.uint8)
+    pals=[pal0_rgb,pal1_rgb,pal0_rgb,pal1_rgb]
+    w_rgb=np.array([0.30,0.59,0.11],dtype=np.float32)
+
+    # Clear pose tiles first so old silhouette pixels outside the new character don't linger
+    touched=set()
+    pose_tids={sp["tile"] for sp in pose["sprites"]}
+    for tid in pose_tids:
+        out_tiles[tid]=[0]*64
+
+    # Map each pixel to topmost OAM sprite tile using its real OAM palette
+    for y in range(ph):
+        for x in range(pw):
+            hit=None
+            for sp in pose["sprites"]:
+                lx,ly=x-(pose["ox"]+sp["dx"]),y-(pose["oy"]+sp["sy"])
+                if 0<=lx<8 and 0<=ly<8:
+                    hit=(sp,7-lx if sp["hflip"] else lx,7-ly if sp["vflip"] else ly)
+                    break
+            if hit is None: continue
+            sp,tx,ty=hit
+            if ca[y,x,3]<128:
+                val=0
+            else:
+                c=ca[y,x,:3].astype(np.float32)
+                pal_c=pals[sp["pal"]&3][1:4]
+                d=np.sum(((pal_c-c[None,:])**2)*w_rgb[None,:],axis=1)
+                val=int(np.argmin(d))+1
+            out_tiles[sp["tile"]][ty*8+tx]=val
+            touched.add(sp["tile"])
+
+    return jsonify(bank=bank,pose_id=pose["id"],tiles=out_tiles,updated_tiles=len(touched),bg_removed=bg_removed,subject_size=[cleaned.width,cleaned.height])
+
 @app.get("/api/sprite/pair/<int:bank>/tiles")
 def sprite_pair_tiles(bank):
     rom=ACTIVE_ROM["rom"]

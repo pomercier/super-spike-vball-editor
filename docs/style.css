@@ -648,9 +648,72 @@ dialog::backdrop { background: rgba(4, 7, 18, 0.8); backdrop-filter: blur(4px); 
 .sprite-card .sc-actions button { flex: 1; padding: 6px 8px; font-size: 12px; margin: 0; }
 
 .sprite-pal-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.sprite-pal-slot { display: flex; align-items: center; gap: 5px; background: rgba(9, 14, 30, 0.92); border: 2px solid rgba(255, 255, 255, 0.25); border-radius: 6px; padding: 4px 7px; }
-.sprite-pal-slot .sw { width: 18px; height: 18px; border-radius: 3px; border: 1px solid #fff; flex: none; }
-.sprite-pal-slot select { width: auto; padding: 3px 6px; font-size: 12px; border: 0; background: transparent; }
+.sprite-pal-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(9, 14, 30, 0.94);
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 7px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.sprite-pal-slot:hover { border-color: var(--nes-cyan); }
+.sprite-pal-slot .sw { width: 22px; height: 22px; border-radius: 4px; border: 2px solid #fff; flex: none; box-shadow: 0 2px 0 #000; }
+.sprite-pal-slot .hex-lbl { font-family: monospace; font-size: 12px; font-weight: 700; color: #fff; }
+.nes-color-pop {
+  position: fixed;
+  z-index: 120;
+  background: rgba(8, 13, 28, 0.98);
+  border: 3px solid var(--nes-gold);
+  box-shadow: 0 0 0 3px #000, 0 14px 36px rgba(0, 0, 0, 0.85);
+  border-radius: 10px;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(16, 22px);
+  gap: 3px;
+}
+.nes-color-pop button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: none;
+  font-size: 8px;
+}
+.nes-color-pop button:hover { transform: scale(1.22); border-color: #fff; z-index: 2; }
+.nes-color-pop button.chosen { border: 2px solid var(--nes-gold); outline: 1px solid #000; transform: scale(1.15); }
+.swatches button.brush-btn {
+  width: auto;
+  min-width: 78px;
+  height: 44px;
+  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  background: rgba(11, 18, 36, 0.92);
+  border: 2px solid rgba(255, 255, 255, 0.32);
+  color: #fff;
+  font-size: 12px;
+}
+.swatches button.brush-btn.chosen {
+  border-color: var(--nes-gold);
+  outline: 2px solid var(--nes-gold);
+  box-shadow: 0 0 14px rgba(255, 215, 0, 0.45);
+}
+.brush-chip { width: 20px; height: 20px; border-radius: 4px; border: 1px solid #fff; flex: none; display: inline-block; }
+.sprite-conv-box {
+  margin: 12px 0;
+  padding: 12px;
+  background: rgba(8, 14, 30, 0.9);
+  border: 2px solid rgba(0, 240, 255, 0.4);
+  border-radius: 9px;
+  display: grid;
+  gap: 8px;
+}
 
 .pose-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(94px, 1fr)); gap: 8px; margin: 12px 0; max-height: 270px; overflow: auto; padding: 4px; }
 .pose-btn {
