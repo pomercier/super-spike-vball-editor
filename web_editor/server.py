@@ -306,7 +306,13 @@ def catalog():
             poff=16+int(p["prg_offset_hex"],16)
             pals.append({**p,"current_hex":rom[poff:poff+16].hex()})
         groups.append({"id":g["id"],"name":g["name"],"rect":g["rect_tiles"],"slots":len(g["safe_tiles"]),"editable_tiles":[t["tile_id"] for t in g["safe_tiles"]],"palettes":pals,"contexts":[{"id":c["id"],"oam":c["oam_shadow_active"]} for c in g["contexts"]]})
-    return jsonify(sha=SHA,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=chr_bank_count(rom),teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(rom),cursor_positions=live_cursor_positions(rom))
+    from quebec_map import get_quebec_preset
+    return jsonify(sha=SHA,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=chr_bank_count(rom),teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(rom),cursor_positions=live_cursor_positions(rom),quebec_preset=get_quebec_preset(rom))
+
+@app.get("/api/quebec/base-map")
+def quebec_base_map():
+    from quebec_map import render_quebec_base_image
+    return png_response(render_quebec_base_image())
 def png_response(im):
     f=io.BytesIO();im.save(f,format="PNG");f.seek(0);return send_file(f,mimetype="image/png")
 def bank_image(rom,b,indices=False):
@@ -492,6 +498,8 @@ def build_project(project):
         for stage,im,opts in panoramas:
             rom,r,metrics,_=panorama(ORIGINAL,rom,stage,im,opts);rules=merge_rules(rules,r)
             panorama_reports[stage["id"]]=metrics
+        qcfg=project.get("quebec_map")
+        quebec_report=None
         if incremental:
             m_rom,mr=apply_map(ORIGINAL,ORIGINAL,mpath)
             merged=bytearray(rom)
@@ -505,6 +513,9 @@ def build_project(project):
             merged=bytearray(rom)
             for r in pr: merged[r["start"]:r["end"]]=p_rom[r["start"]:r["end"]]
             rom=bytes(merged); rules=merge_rules(rules,pr)
+            if isinstance(qcfg,dict) and qcfg.get("enabled"):
+                from quebec_map import apply_quebec_map
+                rom,quebec_report=apply_quebec_map(rom,cities=qcfg.get("cities"),default_1p=qcfg.get("default_1p"),default_2p=qcfg.get("default_2p"),title=qcfg.get("title") or "CHOIX DE RÉGION")
             # Compute diff/IPS cleanly against the loaded base_rom (and full IPS against ORIGINAL)
             changed=[i for i in range(max(len(base_rom),len(rom))) if (base_rom[i] if i<len(base_rom) else 0)!=(rom[i] if i<len(rom) else 0)]
             if len(rom)>len(base_rom) and len(rom)-1 not in changed: changed.append(len(rom)-1)
@@ -515,13 +526,29 @@ def build_project(project):
             report={"original_sha256":ACTIVE_ROM["sha"],"patched_sha256":sha256(rom),"total_bytes_changed":len(changed),"incremental_base":ACTIVE_ROM["name"],"code_logic_untouched_verified":False,"verification_scope":"Build incrémental sur la ROM chargée ("+ACTIVE_ROM["name"]+").","modified_ranges":[{"region":"chr" if r["start"]>=HEADER["chr_file_offset"] else ("prg" if r["start"]>=16 else "header"),"file_offset_start_hex":hex(r["start"]),"file_offset_end_hex":hex(r["end"]),"length_bytes":r["end"]-r["start"]+1,"category":"incremental_edit","source_rule":ACTIVE_ROM["name"]} for r in ranges]}
             patch=ips(base_rom,rom,report)
             if panorama_reports:report["panoramas"]=panorama_reports
+            if quebec_report:report["quebec_map"]=quebec_report
             if apply_ips(base_rom,patch)!=rom:raise RuntimeError("Échec vérification IPS")
             return rom,patch,report
         rom,r=apply_map(ORIGINAL,rom,mpath);rules=merge_rules(rules,r)
         rom,r=apply_chr(ORIGINAL,rom,as_dict(project,"chr"),project.get("expert") is True);rules=merge_rules(rules,r)
         rom,r=apply_prg(ORIGINAL,rom,as_dict(project,"prg"),project.get("expert") is True);rules=merge_rules(rules,r)
+        if isinstance(qcfg,dict) and qcfg.get("enabled"):
+            from quebec_map import apply_quebec_map
+            before_q=rom
+            rom,quebec_report=apply_quebec_map(rom,cities=qcfg.get("cities"),default_1p=qcfg.get("default_1p"),default_2p=qcfg.get("default_2p"),title=qcfg.get("title") or "CHOIX DE RÉGION")
+            q_rules=[]
+            qi=0; qn=len(rom)
+            while qi<qn:
+                if before_q[qi]==rom[qi]:qi+=1;continue
+                qj=qi+1
+                while qj<qn and before_q[qj]!=rom[qj]:qj+=1
+                q_rules.append({"start":qi,"end":qj,"category":"quebec_map","source_rule":"quebec_map"})
+                qi=qj
+            # Merge cleanly without raising overlap errors on map/state ranges replaced by quebec_map
+            rules=[x for x in rules if not any(max(x["start"],q["start"])<min(x["end"],q["end"]) for q in q_rules)]+q_rules
         report=diff(ORIGINAL,rom,rules);patch=ips(ORIGINAL,rom,report)
         if panorama_reports:report["panoramas"]=panorama_reports
+        if quebec_report:report["quebec_map"]=quebec_report
         if apply_ips(ORIGINAL,patch)!=rom:raise RuntimeError("Échec vérification IPS")
         return rom,patch,report
 @app.post("/api/compile")

@@ -673,9 +673,31 @@ dialog::backdrop { background: rgba(4, 7, 18, 0.8); backdrop-filter: blur(4px); 
 .sheet-canvas-wrap { background: #060a14; border: 2px solid rgba(255, 255, 255, 0.35); border-radius: 10px; padding: 10px; overflow: auto; }
 .sheet-canvas-wrap canvas { display: block; width: 100%; max-width: 640px; height: auto; image-rendering: pixelated; cursor: crosshair; touch-action: none; }
 
+/* Québec Map & 50 Cities Integrated Studio */
+.qc-studio { display: grid; grid-template-columns: minmax(290px, 1.05fr) minmax(320px, 1.25fr); gap: 16px; align-items: start; }
+.qc-map-canvas { width: 100%; max-width: 512px; height: auto; image-rendering: pixelated; cursor: crosshair; }
+.qc-city-list { display: grid; gap: 6px; max-height: 430px; overflow-y: auto; padding-right: 4px; }
+.qc-city-row {
+  display: grid;
+  grid-template-columns: 36px minmax(110px, 1.6fr) 48px 62px 62px 42px;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 7px;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-radius: 7px;
+  background: rgba(9, 14, 30, 0.88);
+}
+.qc-city-row.active {
+  border-color: var(--nes-gold);
+  background: linear-gradient(135deg, rgba(255, 107, 0, 0.25), rgba(15, 23, 42, 0.96));
+  box-shadow: 0 0 12px rgba(255, 215, 0, 0.3);
+}
+.qc-city-row input { padding: 5px 6px; font-size: 12px; }
+.qc-city-row button { padding: 5px 6px; font-size: 12px; }
+
 @media (max-width: 1050px) {
   .workspace { grid-template-columns: 205px minmax(0, 1fr); }
-  .layout { grid-template-columns: 1fr; }
+  .layout, .qc-studio { grid-template-columns: 1fr; }
   .top { flex-wrap: wrap; }
   .topactions { justify-content: flex-start; }
 }

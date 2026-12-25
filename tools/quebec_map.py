@@ -12,10 +12,7 @@ from common import ROOT, validate_source
 from stage_assets import colors, decode_tile
 from stage_codec import decode_stream, encode_chunk, chunks_from_packets
 
-DEFAULT_QUEBEC_IMAGE = Path(
-    "/home/pomercier/.gemini/antigravity/brain/4aae906f-d4f0-4574-a95e-c58892144429/"
-    ".user_uploaded/media_1798234092404_606dd6d2.jpg"
-)
+DEFAULT_QUEBEC_IMAGE = ROOT / "assets/map/quebec_map_source.jpg"
 
 # 50 Québec cities sorted alphabetically (indices 0..49) matching the 50 US states.
 # Each entry: (display_name <= 14 chars, 2-char victory abbr, screen_x, screen_y)
@@ -418,14 +415,123 @@ def build_quebec_map_assets(image_path: Path = DEFAULT_QUEBEC_IMAGE, max_tiles: 
     }
 
 
-def apply_quebec_map(rom_bytes: bytes, image_path: Path = DEFAULT_QUEBEC_IMAGE) -> tuple[bytes, dict]:
+_BASE_MAP_CACHE = None
+
+def _normalize_nes_french(text: str, max_len: int) -> str:
+    """Normalize French text to the exact supported Bank 112 charset (A-Z, É, È, Î, Ô, -, ', ., space)."""
+    repl = {"À": "A", "Â": "A", "Ä": "A", "Ç": "C", "Ê": "E", "Ë": "E", "Ï": "I", "Ö": "O", "Ù": "U", "Û": "U", "Ü": "U", "Œ": "OE", "Æ": "AE", "’": "'"}
+    out = []
+    for ch in (text or "").strip().upper():
+        ch = repl.get(ch, ch)
+        for sub in ch:
+            if sub in STATE_CHAR_TO_BYTE:
+                out.append(sub)
+            elif sub == " ":
+                out.append(" ")
+    return "".join(out)[:max_len].strip()
+
+
+def render_quebec_base_image(image_path: Path = DEFAULT_QUEBEC_IMAGE) -> Image.Image:
+    """Return cached 256x240 base preview of the quantized Québec map (without city dots)."""
+    global _BASE_MAP_CACHE
+    if _BASE_MAP_CACHE is not None and image_path == DEFAULT_QUEBEC_IMAGE:
+        return _BASE_MAP_CACHE.copy()
+    res = build_quebec_map_assets(image_path)
+    base = Image.open(ROOT / "assets/map/map_ref.png").convert("RGB")
+    base.paste(Image.fromarray(res["preview_208x96"]), (24, 64))
+    # Clear old "STATE SELECT", "1P : CALIFORNIA", "2P : OREGON" areas so JS renders live labels cleanly
+    draw = ImageDraw.Draw(base)
+    draw.rectangle([0, 0, 255, 55], fill=(0, 0, 0))
+    draw.rectangle([0, 168, 255, 239], fill=(0, 0, 0))
+    if image_path == DEFAULT_QUEBEC_IMAGE:
+        _BASE_MAP_CACHE = base.copy()
+    return base
+
+
+def get_quebec_preset(rom: bytes | None = None) -> dict:
+    """Return default 50 Québec cities + live ROM Québec map state for the editor."""
+    defaults = [
+        {"index": i, "name": n, "abbr": a, "x": sx, "y": sy}
+        for i, (n, a, sx, sy) in enumerate(QUEBEC_CITIES)
+    ]
+    active = False
+    rom_cities = [dict(c) for c in defaults]
+    rom_1p = DEFAULT_1P_IDX
+    rom_2p = DEFAULT_2P_IDX
+    if rom is not None and len(rom) >= 16 + 131072:
+        prg = rom[16:16 + 131072]
+        # Detect Québec map patch via shared $A239 map pointer in State Select descriptor 0x4302
+        state_map_ptr = prg[0x4302] | (prg[0x4303] << 8)
+        active = (state_map_ptr == 0xA239)
+        if active:
+            rom_1p = prg[0x1C9CB] if prg[0x1C9CB] < 50 else DEFAULT_1P_IDX
+            rom_2p = prg[0x1C9CF] if prg[0x1C9CF] < 50 else DEFAULT_2P_IDX
+            inv = {v: k for k, v in STATE_CHAR_TO_BYTE.items()}
+            rom_cities = []
+            for i in range(50):
+                ptr_off = 0x1D50C + 2 * (0x14 + i)
+                cpu = prg[ptr_off] | (prg[ptr_off + 1] << 8)
+                noff = 0x1C000 + (cpu - 0xC000) if 0xC000 <= cpu <= 0xFFFF else 0x1D630 + 15 * i
+                name = "".join(inv.get(b, " ") for b in prg[noff:noff + 14]).rstrip() or defaults[i]["name"]
+                aoff = 0x1DD59 + 3 * i
+                araw = prg[aoff:aoff + 2]
+                abbr = araw.decode("ascii") if all(65 <= b <= 90 for b in araw) else defaults[i]["abbr"]
+                oy, ox = prg[0x1D41D + 2 * i], prg[0x1D41E + 2 * i]
+                rom_cities.append({"index": i, "name": name, "abbr": abbr, "x": int(ox) + 4, "y": int(oy) + 5})
+    return {
+        "default_title": "CHOIX DE RÉGION",
+        "default_1p": DEFAULT_1P_IDX,
+        "default_2p": DEFAULT_2P_IDX,
+        "default_cities": defaults,
+        "active_in_rom": active,
+        "rom_default_1p": rom_1p,
+        "rom_default_2p": rom_2p,
+        "rom_cities": rom_cities,
+    }
+
+
+def apply_quebec_map(
+    rom_bytes: bytes,
+    image_path: Path = DEFAULT_QUEBEC_IMAGE,
+    cities: list | None = None,
+    default_1p: int | None = None,
+    default_2p: int | None = None,
+    title: str = "CHOIX DE RÉGION",
+) -> tuple[bytes, dict]:
     """Patch a Super Spike V'Ball ROM (256 KiB original OR 384 KiB MMC3 8-stage)
-    with the Québec map, 'CHOIX DE RÉGION' title, accented glyphs, and 50 Québec cities.
+    with the Québec map, customizable title, accented glyphs, and 50 editable Québec cities.
     """
     out = bytearray(rom_bytes)
     m = json.loads((ROOT / "data/map_screen.json").read_text())
     g = next(x for x in m["groups"] if x["id"] == "map")
     teams = json.loads((ROOT / "data/teams.json").read_text())
+
+    # Resolve 50 cities (fall back to defaults for any missing/partial entries)
+    resolved_cities = []
+    for i, (dn, da, dx, dy) in enumerate(QUEBEC_CITIES):
+        if cities and i < len(cities) and cities[i]:
+            item = cities[i]
+            if isinstance(item, dict):
+                rn = _normalize_nes_french(str(item.get("name", dn)), 14) or dn
+                ra_raw = "".join(c for c in str(item.get("abbr", da)).upper() if "A" <= c <= "Z")
+                ra = (ra_raw + da)[:2]
+                rx = max(24, min(230, int(item.get("x", dx))))
+                ry = max(64, min(160, int(item.get("y", dy))))
+            else:
+                rn = _normalize_nes_french(str(item[0]), 14) or dn
+                ra_raw = "".join(c for c in str(item[1]).upper() if "A" <= c <= "Z")
+                ra = (ra_raw + da)[:2]
+                rx = max(24, min(230, int(item[2])))
+                ry = max(64, min(160, int(item[3])))
+            resolved_cities.append((rn, ra, rx, ry))
+        else:
+            resolved_cities.append((dn, da, dx, dy))
+
+    p1_idx = DEFAULT_1P_IDX if default_1p is None else max(0, min(49, int(default_1p)))
+    p2_idx = DEFAULT_2P_IDX if default_2p is None else max(0, min(49, int(default_2p)))
+    if p2_idx == p1_idx:
+        p2_idx = (p1_idx + 1) % 50
+    title_str = _normalize_nes_french(title or "CHOIX DE RÉGION", 26) or "CHOIX DE RÉGION"
 
     safe_slots = g["safe_tiles"]
     # Also check which safe_tiles are untouched outside rect=[3,8,26,12] across all 6 contexts
@@ -482,9 +588,8 @@ def apply_quebec_map(rom_bytes: bytes, image_path: Path = DEFAULT_QUEBEC_IMAGE) 
     map_448 = bytes(nt_state[7 * 32:21 * 32])
 
     # Build updated title stream for State Select (PPU $2000..$20DF = 224 bytes, y=0..6)
-    title_str = "CHOIX DE RÉGION"
     title_224 = bytearray([0xFF] * 224)
-    tx0 = (32 - len(title_str)) // 2  # (32-15)//2 = 8 -> x=8..22
+    tx0 = (32 - len(title_str)) // 2
     for i, ch in enumerate(title_str):
         title_224[5 * 32 + tx0 + i] = 0xFF if ch == " " else STATE_CHAR_TO_BYTE[ch]
 
@@ -545,7 +650,7 @@ def apply_quebec_map(rom_bytes: bytes, image_path: Path = DEFAULT_QUEBEC_IMAGE) 
             k, v = line.split("=", 1)
             victory_tbl[v if v else " "] = int(k, 16)
 
-    for i, ((city, abbr, sx, sy), aff) in enumerate(zip(QUEBEC_CITIES, teams["affiliations"])):
+    for i, ((city, abbr, sx, sy), aff) in enumerate(zip(resolved_cities, teams["affiliations"])):
         if len(city) > 14:
             raise ValueError(f"Nom de ville trop long (>14): {city}")
         if len(abbr) != 2:
@@ -575,11 +680,11 @@ def apply_quebec_map(rom_bytes: bytes, image_path: Path = DEFAULT_QUEBEC_IMAGE) 
     # 0x1C9CA: A9 04 85 7F A9 24 85 80
     assert out[16 + 0x1C9CA] == 0xA9 and out[16 + 0x1C9CC] == 0x85 and out[16 + 0x1C9CD] == 0x7F
     assert out[16 + 0x1C9CE] == 0xA9 and out[16 + 0x1C9D0] == 0x85 and out[16 + 0x1C9D1] == 0x80
-    out[16 + 0x1C9CB] = DEFAULT_1P_IDX
-    out[16 + 0x1C9CF] = DEFAULT_2P_IDX
-    # Bank 10 tie-breaker fallback (0x157D0: A9 04 85 80) -> also MONTRÉAL
+    out[16 + 0x1C9CB] = p1_idx
+    out[16 + 0x1C9CF] = p2_idx
+    # Bank 10 tie-breaker fallback (0x157D0: A9 04 85 80) -> also p1_idx
     if out[16 + 0x157D0] == 0xA9 and out[16 + 0x157D2] == 0x85 and out[16 + 0x157D3] == 0x80:
-        out[16 + 0x157D1] = DEFAULT_1P_IDX
+        out[16 + 0x157D1] = p1_idx
 
     # 6b. Relocate the 5 American Circuit intro map pins (PRG 0x1C6E8..0x1C6F1, stored as
     #     (oam_x, 232 - oam_y) in reverse stage order: Stage 4 -> Stage 0) onto Québec cities!
@@ -608,9 +713,10 @@ def apply_quebec_map(rom_bytes: bytes, image_path: Path = DEFAULT_QUEBEC_IMAGE) 
     assert len(dec_sattr) == 64, "State attr RLE length mismatch"
 
     report = {
-        "cities_count": len(QUEBEC_CITIES),
-        "default_1p": (DEFAULT_1P_IDX, QUEBEC_CITIES[DEFAULT_1P_IDX][0]),
-        "default_2p": (DEFAULT_2P_IDX, QUEBEC_CITIES[DEFAULT_2P_IDX][0]),
+        "cities_count": len(resolved_cities),
+        "default_1p": (p1_idx, resolved_cities[p1_idx][0]),
+        "default_2p": (p2_idx, resolved_cities[p2_idx][0]),
+        "title": title_str,
         "unique_map_tiles": len(res["unique_tiles"]),
         "chr_slots_written": chr_written,
         "chr_slots_available": len(free_slots),

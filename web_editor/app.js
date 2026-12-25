@@ -12,8 +12,8 @@ function checkbox(label,checked,cb){let n=E("input");n.type="checkbox";n.checked
 function panel(title,...content){return add(E("section","panel"),E("h2","",title),...content)}
 function title(a,b){return add(E("div"),E("div","eyebrow","Studio de personnalisation / local"),E("h1","",a),E("p","",b))}
 function status(s,kind=""){let n=$("#footStatus");n.textContent=s;n.className=kind}
-function counts(){let n=["teams","affiliations","stages","screens","chr","prg"].reduce((s,k)=>s+Object.keys(project[k]||{}).length,0);$("#counts").textContent=n+" entrées personnalisées · aucun changement source";$("#undo").disabled=!hist.length;$("#redo").disabled=!future.length}
-function fresh(){return {source_sha256:cat.sha,teams:{},affiliations:{},stages:{},screens:{},chr:{},prg:{},expert:false}}
+function counts(){let n=["teams","affiliations","stages","screens","chr","prg"].reduce((s,k)=>s+Object.keys(project[k]||{}).length,0)+(project.quebec_map?.enabled?1:0);$("#counts").textContent=n+" entrées personnalisées · aucun changement source";$("#undo").disabled=!hist.length;$("#redo").disabled=!future.length}
+function fresh(){return {source_sha256:cat.sha,teams:{},affiliations:{},stages:{},screens:{},chr:{},prg:{},quebec_map:null,expert:false}}
 function edit(fn,refresh=false){revision++;hist.push(clone(project));if(hist.length>24)hist.shift();future=[];fn(project);lastCompile=null;counts();if(refresh)render()}
 function set(key,id,k,v){edit(p=>{p[key][id]??={};p[key][id][k]=v})}
 async function api(path,body){let r=await fetch(path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok){let d;try{d=await r.json()}catch{}throw Error(d?.error||r.statusText)}return r.json()}
@@ -74,6 +74,139 @@ async function resourcePage(kind){
  let chooser=select(items.map(x=>[x.id,x.name+(x.mmc3_active?" ★MMC3":"")+(x.indices?" · "+x.indices.join(","):"")]),id,v=>{selection[key]=v;render()});
  let summary=add(E("div","toolbar"),E("span","pill",s.slots+" tuiles autorisées"),E("span","pill",kind==="stage"?"512×240":"256×240"),E("span","pill",kind==="stage"?"392 px visibles":s.contexts.length+" contexte(s)"),...(s.mmc3_active?[E("span","pill","MMC3 4-Bandes actif · CHR "+s.mmc3_chr_base+"–"+(s.mmc3_chr_base+7))]:[]));
  main.append(field("Ressource",chooser),summary);
+
+ // --- PATCH INTÉGRÉ CARTE DU QUÉBEC & 50 VILLES (MODIFIABLE) ---
+ if(kind==="screen"&&id==="map"&&cat.quebec_preset){
+  const qp=cat.quebec_preset;
+  const makeDefaultQc=()=>({
+    enabled:true,
+    title:qp.default_title||"CHOIX DE RÉGION",
+    default_1p:qp.active_in_rom?qp.rom_default_1p:qp.default_1p,
+    default_2p:qp.active_in_rom?qp.rom_default_2p:qp.default_2p,
+    cities:clone(qp.active_in_rom?qp.rom_cities:qp.default_cities),
+  });
+  let qcState=project.quebec_map?clone(project.quebec_map):{...makeDefaultQc(),enabled:!!qp.active_in_rom};
+  let qcSelIdx=qcState.default_1p??26;
+  let qcFilter="";
+  let qcBaseImg=null;
+  const qcCanvas=E("canvas","qc-map-canvas"); qcCanvas.width=256; qcCanvas.height=240;
+  const qcInfo=E("div","hint","");
+  const qcList=E("div","qc-city-list");
+  const commitQc=(refreshAll=false)=>{
+    edit(p=>{p.quebec_map=clone(qcState);}, refreshAll);
+  };
+  const drawQcMap=()=>{
+    const ctx=qcCanvas.getContext("2d");
+    ctx.imageSmoothingEnabled=false;
+    ctx.fillStyle="#000"; ctx.fillRect(0,0,256,240);
+    if(qcBaseImg) ctx.drawImage(qcBaseImg,0,0,256,240);
+    // Title & 1P/2P labels preview
+    ctx.fillStyle="#fff"; ctx.font="bold 11px monospace"; ctx.textAlign="center";
+    ctx.fillText(qcState.title||"CHOIX DE RÉGION",128,46);
+    const c1=qcState.cities[qcState.default_1p]||qcState.cities[0];
+    const c2=qcState.cities[qcState.default_2p]||qcState.cities[1];
+    ctx.textAlign="left";
+    ctx.fillStyle="#fff"; ctx.fillText("1P  : "+(c1?.name||""),48,184);
+    ctx.fillStyle="#00d4e0"; ctx.fillText("2P  : "+(c2?.name||""),48,208);
+    // Draw all 50 city pins
+    for(const c of qcState.cities){
+      const isSel=c.index===qcSelIdx, is1=c.index===qcState.default_1p, is2=c.index===qcState.default_2p;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, isSel?4.2:(is1||is2?3.2:2.1), 0, 2*Math.PI);
+      ctx.fillStyle=isSel?"#ff6b00":(is1?"#ffd700":(is2?"#00f0ff":"#ffffff"));
+      ctx.fill();
+      ctx.lineWidth=isSel?1.4:0.9;
+      ctx.strokeStyle=isSel?"#ffffff":"#000000";
+      ctx.stroke();
+    }
+    const selC=qcState.cities[qcSelIdx];
+    qcInfo.textContent=(qcState.enabled?"✅ Patch Québec ACTIF":"⬜ Patch Québec inactif (coche la case ou clique une ville)")+" · Ville sélectionnée : #"+String(qcSelIdx+1).padStart(2,"0")+" "+selC.name+" ("+selC.abbr+") à X="+selC.x+", Y="+selC.y+" — Clique sur la carte pour déplacer son pin.";
+  };
+  img("/api/quebec/base-map").then(im=>{if(seq!==viewSeq)return;qcBaseImg=im;drawQcMap();}).catch(()=>{});
+
+  const p1Sel=select(qcState.cities.map(c=>[String(c.index),String(c.index+1).padStart(2,"0")+" · "+c.name]),String(qcState.default_1p),v=>{
+    qcState.enabled=true; qcState.default_1p=+v; qcSelIdx=+v; enableChk.querySelector("input").checked=true; commitQc(); drawQcMap(); drawQcList();
+  });
+  const p2Sel=select(qcState.cities.map(c=>[String(c.index),String(c.index+1).padStart(2,"0")+" · "+c.name]),String(qcState.default_2p),v=>{
+    qcState.enabled=true; qcState.default_2p=+v; enableChk.querySelector("input").checked=true; commitQc(); drawQcMap(); drawQcList();
+  });
+  const refreshDefaultDropdowns=()=>{
+    for(const [sel,val] of [[p1Sel,qcState.default_1p],[p2Sel,qcState.default_2p]]){
+      sel.replaceChildren();
+      for(const c of qcState.cities){const o=E("option","",String(c.index+1).padStart(2,"0")+" · "+c.name); o.value=String(c.index); sel.append(o);}
+      sel.value=String(val);
+    }
+  };
+  const titleInp=input(qcState.title,v=>{
+    qcState.enabled=true; qcState.title=v.toUpperCase(); enableChk.querySelector("input").checked=true; commitQc(); drawQcMap();
+  },24);
+  const enableChk=checkbox("Activer le patch Carte du Québec (50 villes localisées + CHOIX DE RÉGION)",!!qcState.enabled,v=>{
+    qcState.enabled=v; commitQc(); drawQcMap();
+    status(v?"Patch Carte du Québec (50 villes) activé — clique « ▶ COMPILER LA ROM » pour l'appliquer.":"Patch Carte du Québec désactivé dans le projet.","ok");
+  });
+  const resetQcBtn=btn("↶ Réinitialiser les 50 villes du Québec par défaut",()=>{
+    qcState={enabled:true,title:qp.default_title,default_1p:qp.default_1p,default_2p:qp.default_2p,cities:clone(qp.default_cities)};
+    qcSelIdx=qp.default_1p;
+    enableChk.querySelector("input").checked=true;
+    titleInp.value=qcState.title;
+    refreshDefaultDropdowns(); commitQc(); drawQcMap(); drawQcList();
+    status("50 villes du Québec par défaut restaurées (1P: MONTRÉAL, 2P: QUÉBEC).","ok");
+  });
+  const searchInp=E("input"); searchInp.placeholder="Filtrer une ville (ex: MONTRÉAL, QUÉBEC, GASPÉ, THETFORD…)";
+  searchInp.oninput=()=>{qcFilter=searchInp.value.trim().toUpperCase(); drawQcList();};
+
+  qcCanvas.onclick=e=>{
+    const r=qcCanvas.getBoundingClientRect();
+    const sx=Math.max(24,Math.min(230,Math.round((e.clientX-r.left)*256/r.width)));
+    const sy=Math.max(64,Math.min(160,Math.round((e.clientY-r.top)*240/r.height)));
+    const c=qcState.cities[qcSelIdx];
+    c.x=sx; c.y=sy; qcState.enabled=true; enableChk.querySelector("input").checked=true;
+    commitQc(); drawQcMap(); drawQcList();
+    status("Pin de "+c.name+" déplacé à ("+sx+", "+sy+").","ok");
+  };
+
+  function drawQcList(){
+    qcList.replaceChildren();
+    for(const c of qcState.cities){
+      if(qcFilter&&!c.name.toUpperCase().includes(qcFilter)&&!c.abbr.toUpperCase().includes(qcFilter)) continue;
+      const row=E("div","qc-city-row"+(c.index===qcSelIdx?" active":""));
+      const idxLbl=E("span","pill",String(c.index+1).padStart(2,"0"));
+      const nameInp=input(c.name,v=>{
+        c.name=v.toUpperCase(); qcState.enabled=true; enableChk.querySelector("input").checked=true;
+        refreshDefaultDropdowns(); commitQc(); drawQcMap();
+      },14);
+      const abbrInp=input(c.abbr,v=>{
+        c.abbr=v.toUpperCase().replace(/[^A-Z]/g,"").slice(0,2); qcState.enabled=true; enableChk.querySelector("input").checked=true;
+        commitQc();
+      },2);
+      const xInp=E("input"); xInp.type="number"; xInp.min=24; xInp.max=230; xInp.value=c.x; xInp.title="X (24–230)";
+      xInp.onchange=()=>{c.x=Math.max(24,Math.min(230,+xInp.value||c.x)); qcState.enabled=true; enableChk.querySelector("input").checked=true; commitQc(); drawQcMap();};
+      const yInp=E("input"); yInp.type="number"; yInp.min=64; yInp.max=160; yInp.value=c.y; yInp.title="Y (64–160)";
+      yInp.onchange=()=>{c.y=Math.max(64,Math.min(160,+yInp.value||c.y)); qcState.enabled=true; enableChk.querySelector("input").checked=true; commitQc(); drawQcMap();};
+      const pinBtn=btn("📍",()=>{qcSelIdx=c.index; drawQcMap(); drawQcList();},c.index===qcSelIdx?"primary":"");
+      pinBtn.title="Sélectionner pour placer le pin au clic sur la carte";
+      row.append(idxLbl, nameInp, abbrInp, xInp, yInp, pinBtn);
+      qcList.append(row);
+    }
+  }
+  drawQcList();
+
+  main.append(panel("⚜️ Patch intégré — Carte du Québec & 50 villes (modifiable)",
+    add(E("div","actionbar"), enableChk, resetQcBtn),
+    add(E("div","qc-studio"),
+      add(E("div"),
+        add(E("div","previewbox"), qcCanvas),
+        qcInfo,
+        add(E("div","half"), field("Ville par défaut 1P", p1Sel), field("Ville par défaut 2P", p2Sel)),
+        field("Titre de l'écran (max 24 car.)", titleInp)
+      ),
+      add(E("div"),
+        field("Rechercher / modifier les 50 villes (Nom 14 car. · Abrév. 2 car. · X · Y · 📍)", searchInp),
+        qcList
+      )
+    )
+  ));
+ }
  let canvas=E("canvas"),box=add(E("div","previewbox"),canvas),ctx=canvas.getContext("2d"),source=null,preview=null,mask=null,overlay=null,showMask=false,grid=false,camera=false,scroll=0,drawMode=false,erase=false,brush=0x30,width=kind==="stage"?512:256,height=240;
  let refURL="/api/resource/"+kind+"/"+id+"/ref",maskURL="/api/resource/"+kind+"/"+id+"/mask",image_kind=cur.image_kind||(kind==="stage"?"panorama":"photo");
  let out=E("div","result-text","Référence originale · la prévisualisation compilée montre le rendu PPU réel (tuiles/palette/attributs NES)");
