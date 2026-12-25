@@ -35,13 +35,18 @@ def fit_target(im,reference,trim=True,crop=None,resampling="pixel",placement="sc
         l,t,r,b=crop;w,h=im.size
         im=im.crop((round(w*l/100),round(h*t/100),w-round(w*r/100),h-round(h*b/100)))
     if trim:
-        a=np.asarray(im); dark=(a[:,:,:3].max(axis=2)<32)&(a[:,:,3]>0)
-        # Trim only near-uniform black framing, never more than 4% of each axis.
-        h,w=dark.shape;l=t=0;r=w;b=h
-        while t<h*.04 and b-t>2 and dark[t,:].mean()>.98:t+=1
-        while h-b<h*.04 and b-t>2 and dark[b-1,:].mean()>.98:b-=1
-        while l<w*.04 and r-l>2 and dark[t:b,l].mean()>.98:l+=1
-        while w-r<w*.04 and r-l>2 and dark[t:b,r-1].mean()>.98:r-=1
+        a=np.asarray(im); pure=(a[:,:,:3].max(axis=2)<18)&(a[:,:,3]>0)
+        h,w=pure.shape;l=t=0;r=w;b=h
+        while t<h*.45 and b-t>64 and pure[t,:].mean()>.985:t+=1
+        while h-b<h*.45 and b-t>64 and pure[b-1,:].mean()>.985:b-=1
+        while l<w*.45 and r-l>64 and pure[t:b,l].mean()>.985:l+=1
+        while w-r<w*.45 and r-l>64 and pure[t:b,r-1].mean()>.985:r-=1
+        dark=(a[:,:,:3].max(axis=2)<32)&(a[:,:,3]>0)
+        ch0,cw0=b-t,r-l; t0,b0,l0,r0=t,b,l,r
+        while t-t0<ch0*.04 and b-t>2 and dark[t,l:r].mean()>.98:t+=1
+        while b0-b<ch0*.04 and b-t>2 and dark[b-1,l:r].mean()>.98:b-=1
+        while l-l0<cw0*.04 and r-l>2 and dark[t:b,l].mean()>.98:l+=1
+        while r0-r<cw0*.04 and r-l>2 and dark[t:b,r-1].mean()>.98:r-=1
         im=im.crop((l,t,r,b))
     if min(im.size)<1:raise ValueError('Image insuffisante')
     if placement == 'backdrop':

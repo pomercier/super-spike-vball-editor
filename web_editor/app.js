@@ -17,8 +17,10 @@ function fresh(){return {source_sha256:cat.sha,teams:{},affiliations:{},stages:{
 function edit(fn,refresh=false){revision++;hist.push(clone(project));if(hist.length>24)hist.shift();future=[];fn(project);lastCompile=null;counts();if(refresh)render()}
 function set(key,id,k,v){edit(p=>{p[key][id]??={};p[key][id][k]=v})}
 async function api(path,body){let r=await fetch(path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok){let d;try{d=await r.json()}catch{}throw Error(d?.error||r.statusText)}return r.json()}
-function download(name,blob){let a=E("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+function download(name,blob){let a=E("a");a.href=URL.createObjectURL(blob);a.download=name;a.style.display="none";document.body.append(a);a.click();setTimeout(()=>{a.remove();URL.revokeObjectURL(a.href)},10000)}
 function b64Blob(s,type){return new Blob([Uint8Array.from(atob(s),c=>c.charCodeAt(0))],{type})}
+function bytesToB64(u8){let out="";const CHUNK=8192;for(let i=0;i<u8.length;i+=CHUNK)out+=String.fromCharCode(...u8.subarray(i,i+CHUNK));return btoa(out)}
+function updateSourceBadge(){let el=$("#sourceStatus");if(!el||!cat)return;el.textContent=cat.is_original?"Source vérifiée · original.nes":("ROM chargée · "+cat.rom_name+(cat.chr_bank_count>128?" (MMC3 256 Kio)":""))}
 function fileURL(f){return new Promise((res,rej)=>{let r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)})}
 async function img(src){return new Promise((res,rej)=>{let i=new Image();i.onload=()=>res(i);i.onerror=()=>rej(Error("Image illisible"));i.src=src})}
 function switchPage(p){page=p;for(let n of document.querySelectorAll("nav button"))n.classList.toggle("active",n.dataset.page===p);render()}
@@ -44,7 +46,9 @@ function home(){
  ]) cards.append(add(E("div","card"),E("small","",label),E("strong","",num),E("small","",more),btn(btnLabel,()=>switchPage(p),"primary")));
  main.append(cards);
  main.append(panel("Important (compatibilité vraie NES)",E("p","","✅ La prévisualisation utilise le rendu NES réel (tuiles 8×8, palettes NES, attributs 16×16)."),E("p","","✅ La ROM originale n'est jamais modifiée. Le projet sauvegarde seulement tes changements."),E("p","warn","⚠️ La NES a des limites : 4 couleurs par bloc 16×16, nombre de tuiles limité. Si une image est trop complexe, le moteur refuse ou simplifie selon le mode."),E("p","warn","⚠️ Musique/PRG : mode expert, remplacement même taille uniquement. Teste dans FCEUX après compilation.")));
- main.append(panel("ROM source vérifiée",E("p","digest",cat.sha),E("p","","Source locale vérifiée. Aucune donnée envoyée sur internet.")));
+ let activeStages=cat.stages.filter(s=>s.mmc3_active).map(s=>s.name);
+ let romTools=add(E("div","toolbar"),btn("📥 Charger une ROM (.nes)",()=>$("#romFile").click(),"primary"),...(cat.is_original?[]:[btn("↺ Revenir à original.nes",async()=>{try{await api("/api/rom/reset",{});cat=await api("/api/catalog");updateSourceBadge();status("ROM réinitialisée sur original.nes.","ok");render()}catch(e){status(e.message,"error")}})]));
+ main.append(panel("ROM actuellement affichée dans l'éditeur",E("p","",cat.is_original?"ROM source : original.nes (128 Kio PRG + 128 Kio CHR)":"ROM modifiée active : "+cat.rom_name+" ("+cat.chr_bank_count+" banques CHR · "+(activeStages.length?"MMC3 4-Bandes actif sur : "+activeStages.join(", "):"format standard")+")"),E("p","digest","ROM active : "+cat.rom_sha),romTools,E("p","hint","Tous les ateliers (terrains, palettes, écrans, noms, sprites, CHR, PRG et Infos ROM) lisent désormais directement cette ROM.")));
 }
 function teams(){
  main.append(title("Équipes et noms","Modifier les duos, les adversaires, les affiliations et les abréviations. Les noms utilisent les caractères et dimensions prouvés du jeu."));
@@ -66,13 +70,9 @@ function makePalette(data,safe,change){
 async function resourcePage(kind){
  const key=kind==="stage"?"stages":"screens",items=kind==="stage"?cat.stages:cat.groups;
  let id=selection[key]||items[0].id;selection[key]=id;let s=items.find(x=>x.id===id),cur=project[key][id]||{},seq=viewSeq,context=s.contexts?.[0]?.id;
- // Load real values from currently loaded ROM (so modified ROM shows its actual state).
- let romVals=null; try{ if(kind==="stage"){ const rs=await api("/api/rom/status"); if(rs && !rs.is_original){ romVals=await api("/api/rom/stage_values/"+id); } } }catch(e){}
- if(romVals && !cur.palette && romVals.palette) { cur={...cur, palette:romVals.palette}; }
- if(romVals && !cur.name && romVals.name && romVals.name!==s.name) { cur={...cur, name:romVals.name}; }
  main.append(title(kind==="stage"?"Atelier des terrains":"Carte, portraits et illustrations",kind==="stage"?"Neuf décors panoramiques. Les zones de gameplay restent verrouillées.":"Douze groupes d'écrans, avec les curseurs et la navigation préservés en mode sûr."));
- let chooser=select(items.map(x=>[x.id,x.name+(x.indices?" · "+x.indices.join(","):"")]),id,v=>{selection[key]=v;render()});
- let summary=add(E("div","toolbar"),E("span","pill",s.slots+" tuiles autorisées"),E("span","pill",kind==="stage"?"512×240":"256×240"),E("span","pill",kind==="stage"?"392 px visibles":s.contexts.length+" contexte(s)"));
+ let chooser=select(items.map(x=>[x.id,x.name+(x.mmc3_active?" ★MMC3":"")+(x.indices?" · "+x.indices.join(","):"")]),id,v=>{selection[key]=v;render()});
+ let summary=add(E("div","toolbar"),E("span","pill",s.slots+" tuiles autorisées"),E("span","pill",kind==="stage"?"512×240":"256×240"),E("span","pill",kind==="stage"?"392 px visibles":s.contexts.length+" contexte(s)"),...(s.mmc3_active?[E("span","pill","MMC3 4-Bandes actif · CHR "+s.mmc3_chr_base+"–"+(s.mmc3_chr_base+7))]:[]));
  main.append(field("Ressource",chooser),summary);
  let canvas=E("canvas"),box=add(E("div","previewbox"),canvas),ctx=canvas.getContext("2d"),source=null,preview=null,mask=null,overlay=null,showMask=false,grid=false,camera=false,scroll=0,drawMode=false,erase=false,brush=0x30,width=kind==="stage"?512:256,height=240;
  let refURL="/api/resource/"+kind+"/"+id+"/ref",maskURL="/api/resource/"+kind+"/"+id+"/mask",image_kind=cur.image_kind||(kind==="stage"?"panorama":"photo");
@@ -140,7 +140,7 @@ async function resourcePage(kind){
  let legacyOptions=E("div");legacyOptions.append(field("Simplification (image recadrée)",detail));advanced.append(legacyOptions);
  controls.append(E("p","hint","Importe une image : la conversion NES est automatique (meilleur rendu)."));
  controls.append(advanced);
- let po={trim:true,auto_palette:true,expanded:false,resampling:"pixel",placement:"scene",optimization_goal:s.mmc3_supported?"scenery":"balanced",preserve_animated:true,high_fidelity:false,mmc3_split:false,animate_crowd:true,fidelity_palette:"auto_smart",casing_art:true,crowd_color:true,crowd_detail:true,crop:[0,0,0,0],...(cur.panorama_options||{})};
+ let po={trim:true,auto_palette:true,expanded:!!s.mmc3_supported,resampling:s.mmc3_supported?"crisp":"pixel",placement:"scene",optimization_goal:s.mmc3_supported?"scenery":"balanced",preserve_animated:!s.mmc3_supported,high_fidelity:!!s.mmc3_supported,mmc3_split:!!s.mmc3_supported,animate_crowd:true,fidelity_palette:"auto_smart",casing_art:true,crowd_color:true,crowd_detail:true,crop:[0,0,0,0],...(cur.panorama_options||{})};
  let panoramaOptions=E("div","panorama-options");
  let autoOnImport=checkbox("Optimiser automatiquement après import",autoOptimizeImport,v=>autoOptimizeImport=v);
  let optimizationBox=E("div","panorama-options");optimizationBox.hidden=true;
@@ -190,9 +190,9 @@ async function resourcePage(kind){
   let c=overlay.getContext("2d");if(erase)c.clearRect(x,y,8,8);else{c.fillStyle="rgb("+cat.palette[brush].join(",")+")";c.fillRect(x,y,8,8)}set(key,id,"image",overlay.toDataURL());preview=null;refresh()
  };
  async function optimizeImage(){
-  if(busy)return;
+  if(busy){status("Une conversion ou compilation est déjà en cours…","warn");return}
   if(!project[key][id]?.image||format.value!=="panorama"){status("Importer d’abord une image en mode panorama.","warn");return}
-  busy=true;let rev=revision;maxButton.disabled=true;out.textContent="Recherche des meilleures conversions NES…";status("Comparaison des palettes, des motifs et des compressions…");
+  busy=true;let rev=revision;maxButton.disabled=true;pv.disabled=true;out.textContent="Recherche des meilleures conversions NES…";status("Comparaison des palettes, des motifs et des compressions…");
   try{
    let r=await api("/api/stage-optimize",{project,id});
    if(seq!==viewSeq||rev!==revision)return;
@@ -201,13 +201,13 @@ async function resourcePage(kind){
    render();
    status("Décor remplacé · "+r.optimization.tested+" conversions valides comparées.","ok");
   }catch(e){out.textContent=e.message;out.className="result-text error";status("Optimisation refusée — "+e.message,"error")}
-  finally{busy=false;maxButton.disabled=false}
+  finally{busy=false;maxButton.disabled=false;pv.disabled=false}
  }
  let maxButton=btn("✨ Auto-convertir l'image en décor NES (qualité max)",optimizeImage,"primary");
  if(kind==="stage")panoramaOptions.append(maxButton,optimizationBox);
- let pv=btn("✅ Mettre à jour l'aperçu NES",async()=>{if(busy)return;busy=true;let rev=revision;pv.disabled=true;out.textContent="Conversion et validation RLE…";out.className="result-text";try{let r=await api("/api/preview",{project,kind,id,context});if(seq===viewSeq&&rev===revision){preview=await img(r.image);drawMode=false;refresh();out.textContent="Conversion valide · "+r.report.total_bytes_changed+" octets modifiés (projet complet)";out.className="result-text ok";
+ let pv=btn("✅ Mettre à jour l'aperçu NES",async()=>{if(busy){status("Une conversion ou compilation est déjà en cours…","warn");return}busy=true;let rev=revision;pv.disabled=true;maxButton.disabled=true;out.textContent="Conversion et validation RLE…";out.className="result-text";try{let r=await api("/api/preview",{project,kind,id,context});if(seq===viewSeq&&rev===revision){preview=await img(r.image);drawMode=false;refresh();out.textContent="Aperçu NES à jour · "+r.report.total_bytes_changed+" octets modifiés";out.className="result-text ok";
  if(r.target&&r.report.panoramas?.[id])renderComparison(await img(r.target),preview,r.report.panoramas[id]);else comparison.hidden=true;
- status("Prévisualisation compilée","ok")}}catch(e){out.textContent=e.message;out.className="result-text error";status("Import refusé — "+e.message,"error")}finally{busy=false;pv.disabled=false}},"primary");
+ status("Aperçu NES mis à jour ("+r.report.total_bytes_changed+" octets modifiés)","ok")}}catch(e){out.textContent=e.message;out.className="result-text error";status("Import refusé — "+e.message,"error")}finally{busy=false;pv.disabled=false;maxButton.disabled=false}},"primary");
  controls.append(pv,E("p","hint","La conversion conserve la taille RLE, les palettes autorisées et la géométrie protégée. Une image complexe peut être refusée en mode classique; le panorama ajuste automatiquement les motifs."));
  if(kind==="stage"){
   let ev=btn("🎮 Tester dans l'émulateur FCEUX",async()=>{if(busy)return;busy=true;let rev=revision;ev.disabled=true;emuProof.hidden=false;emuProof.replaceChildren(E("p","","Compilation et match automatisé dans FCEUX…"));
@@ -220,23 +220,24 @@ async function resourcePage(kind){
  }
  side.append(controls);updateOptions();
  if(kind==="stage"){
-  if(s.mmc3_supported&&po.mmc3_split){
-   let basePal=po.custom_palette||s.palette;
+  if(s.mmc3_supported&&(po.mmc3_split||s.mmc3_active)){
+   let basePal=po.custom_palette||cur.palette||s.palette;
    let all16=Array.from({length:16},(_,i)=>i);
    let resetPal=btn("Revenir en palette automatique",()=>{delete po.custom_palette;opt("custom_palette",undefined);render()});
    resetPal.disabled=!po.custom_palette;
-   side.append(panel("PARTIE 4 — Palette NES (16 couleurs)",makePalette([...basePal],all16,x=>{x[4]=x[8]=x[12]=x[0];po.custom_palette=x;opt("custom_palette",x)}),add(E("div","toolbar"),resetPal),E("p","hint","Toutes les 16 couleurs NES (ciel, sable du terrain, boîtier, cadre, bannières) sont modifiables en mode MMC3. Les indices 0/4/8/12 partagent la couleur de fond universelle 2C02.")));
+   side.append(panel("PARTIE 4 — Palette NES (16 couleurs · ROM actuelle)",makePalette([...basePal],all16,x=>{x[4]=x[8]=x[12]=x[0];if(project[key][id]?.image){po.custom_palette=x;opt("custom_palette",x)}else{set(key,id,"palette",x);invalidate()}}),add(E("div","toolbar"),resetPal),E("p","hint","Toutes les 16 couleurs NES de la ROM active (ciel, sable du terrain, boîtier, cadre, bannières) sont affichées et modifiables en mode MMC3. Les indices 0/4/8/12 partagent la couleur de fond universelle 2C02.")));
   }else{
-   side.append(panel("PARTIE 4 — Palette NES du terrain",makePalette([...(cur.palette||s.palette)],s.palette_editable,x=>set(key,id,"palette",x)),E("p","hint",s.mmc3_supported?"Active le moteur MMC3 dans les options Haute fidélité pour déverrouiller les 16 couleurs du terrain.":(s.dynamic?"Palette animée verrouillée.":"En mode panorama classique, le moteur sélectionne les couleurs autorisées."))));
+   side.append(panel("PARTIE 4 — Palette NES du terrain (ROM actuelle)",makePalette([...(cur.palette||s.palette)],s.palette_editable,x=>set(key,id,"palette",x)),E("p","hint",s.mmc3_supported?"Active le moteur MMC3 dans les options Haute fidélité pour déverrouiller les 16 couleurs du terrain.":(s.dynamic?"Palette animée verrouillée.":"En mode panorama classique, le moteur sélectionne les couleurs autorisées."))));
   }
  }
- else{for(let p of s.palettes){let arr=(cur.palettes?.[p.prg_offset_hex]||p.original_hex).match(/../g);side.append(panel("Palette de l'écran",makePalette(arr,p.editable_indices,a=>edit(pr=>{pr[key][id]??={};pr[key][id].palettes??={};pr[key][id].palettes[p.prg_offset_hex]=a.join("")}))))}}
+ else{for(let p of s.palettes){let arr=(cur.palettes?.[p.prg_offset_hex]||p.current_hex||p.original_hex).match(/../g);side.append(panel("Palette de l'écran (ROM actuelle)",makePalette(arr,p.editable_indices,a=>edit(pr=>{pr[key][id]??={};pr[key][id].palettes??={};pr[key][id].palettes[p.prg_offset_hex]=a.join("")}))))}}
   if(kind=="stage"){
    let deco=E("div"); let decoBtn=btn("Décomposer le décor (nametable/palette/banques)",async()=>{try{decoBtn.disabled=true;let d=await api("/api/decor/decompose/"+id); deco.replaceChildren(E("pre","summary-lines",JSON.stringify({stage:d.stage,name:d.name,banks:d.banks,palette:d.palette,editable_indices:d.editable_indices,editable_cells:d.editable_cells.length,streams:d.streams},null,2))); status("Décor décomposé.","ok");}catch(e){status(e.message,"error")}finally{decoBtn.disabled=false}});
    side.append(panel("PARTIE 3 — Décomposer le décor (détails techniques)",add(E("div","toolbar"),decoBtn,btn("Exporter JSON",async()=>{let d=await api("/api/decor/decompose/"+id);download(id+"_decompose.json",new Blob([JSON.stringify(d,null,2)],{type:"application/json"}));})),deco,E("p","hint","Affiche les banques CHR BG, la palette, les cellules/streams RLE (CPU/PPU) du décor. Utile pour modifier précisément chaque élément.")));
   }
   const hasEdits = !!(project[key] && project[key][id] && Object.keys(project[key][id]).length>0);
-  if(hasEdits && !preview){ out.textContent="Modifications trouvées dans le projet — affichage du rendu NES réel..."; setTimeout(()=>{ try{ pv.click(); }catch(e){} }, 60); }
+  const hasFreshOpt = kind==="stage" && optimizedPreview?.id===id && optimizedPreview.revision===revision;
+  if(hasEdits && !preview && !hasFreshOpt){ out.textContent="Modifications trouvées dans le projet — affichage du rendu NES réel..."; setTimeout(()=>{ if(!busy && seq===viewSeq) pv.click(); }, 60); }
  main.append(add(E("div","layout"),view,side));
  if(kind==="stage"&&optimizedPreview?.id===id&&optimizedPreview.revision===revision){
   const r=optimizedPreview.result,o=r.optimization;
@@ -256,10 +257,12 @@ async function resourcePage(kind){
 let currentBank=0,currentTile=0,paintIndex=1,rawOriginal=[];
 async function chrPage(){
  let seq=viewSeq;
- main.append(title("Graphiques CHR — mode expert","Accès aux 8 192 tuiles de la ROM. Les modifications s'appliquent à toutes les utilisations physiques d'une tuile. Les coordonnées, le code et les banques restent inchangés."));
+ let totalBanks=cat.chr_bank_count||128;
+ if(currentBank>=totalBanks)currentBank=0;
+ main.append(title("Graphiques CHR — mode expert","Accès aux "+(totalBanks*64).toLocaleString("fr-FR")+" tuiles de la ROM chargée ("+cat.rom_name+"). Les banques 0–127 sont éditables en mode expert; les banques 128–255 affichent les décors MMC3 4-Bandes de la ROM."));
  let expert=checkbox("J'assume les effets sur les ressources partagées et les éléments protégés",project.expert,v=>edit(p=>p.expert=v,true));main.append(panel("Accès avancé",E("p","warn","Ce mode peut modifier des sprites, polices, logos, titres, HUD, filet ou terrain. Les visuels ne sont pas garantis sans effet de bord. Utiliser les ateliers sûrs pour les ressources cartographiées."),expert));
- let choose=select(Array.from({length:128},(_,i)=>[String(i),"Banque "+i.toString(16).toUpperCase().padStart(2,"0")+" · "+i]),String(currentBank),v=>{currentBank=+v;currentTile=0;render()});
- main.append(field("Banque CHR de 1 Kio",choose),E("p","hint",cat.bank_usage[String(currentBank)].join(" · ")||"Usage non cartographié dans les traces; édition expert uniquement."));
+ let choose=select(Array.from({length:totalBanks},(_,i)=>[String(i),"Banque "+i.toString(16).toUpperCase().padStart(2,"0")+" · "+i+(i>=128?" (MMC3)":"")]),String(currentBank),v=>{currentBank=+v;currentTile=0;render()});
+ main.append(field("Banque CHR de 1 Kio ("+totalBanks+" banques dans "+cat.rom_name+")",choose),E("p","hint",(cat.bank_usage[String(currentBank)]||[]).join(" · ")||"Usage non cartographié dans les traces; édition expert uniquement."));
  let bank=E("canvas"),pixel=E("canvas");bank.width=64;bank.height=64;pixel.width=8;pixel.height=8;
  let sw=E("div","swatches"),gray=[0,85,170,255],lbl=E("div","label"),file=E("input");file.type="file";file.accept="image/png,image/jpeg,image/webp";file.disabled=!project.expert;
  let raw=await api("/api/resource/chr/"+currentBank+"/tiles");if(seq!==viewSeq)return;rawOriginal=raw.tiles;
@@ -281,31 +284,535 @@ async function chrPage(){
  let save=btn("Exporter planche 64×64",()=>{let c=E("canvas");c.width=64;c.height=64;let g=c.getContext("2d");for(let t=0;t<64;t++)for(let i=0;i<64;i++){let n=gray[tile(t)[i]];g.fillStyle="rgb("+[n,n,n].join(",")+")";g.fillRect(t%8*8+i%8,Math.floor(t/8)*8+(i>>3),1,1)}c.toBlob(b=>download("bank_"+currentBank+".png",b))});
  main.append(panel("PARTIE 2 — Édition pixel par pixel (tuile sélectionnée)",add(E("div","tile-editor"),add(E("div"),E("h3","","Banque de 64 tuiles"),bank,add(E("div","toolbar"),save,restoreBank)),add(E("div"),lbl,pixel,sw,restore)),field("Importer une planche (quantification 4 niveaux)",file)));refresh()
 }
+let spriteCharIdx=0,spritePoseIdx=0,spriteColor=1,spritePal0=["0F","06","14","35"],spritePal1=["0F","06","27","35"],spriteGrid=false,spriteSheetBank=108,spriteSheetPal=["0F","03","37","26"],spriteSheetColor=1,spriteGenUndo=null;
 async function spritesPage(){
   let seq=viewSeq;
-  main.append(title("Sprites / OBJ — décomposition","Décompose les banques CHR utilisées par les sprites (joueurs, balle, filet, HUD) et les arrière-plans. Aperçu avec palette, export/import par banque. Modifications réelles via CHR expert / projet."));
-  let data=await api("/api/sprites/catalog"); if(seq!==viewSeq) return;
-  let pal=["0F","30","16","0F"]; let role="all";
-  let controls=add(E("div","toolbar"), field("Filtre",select([["all","Toutes les banques"],["sprite","Sprites/OBJ"],["background","Fond / décor"],["shared","Partagées"],["other","Autres"],["empty","Vides"]],role,v=>{role=v;draw()})),
-    field("Palette aperçu (4 couleurs)", (()=>{let w=E("div","toolbar"); for(let i=0;i<4;i++){let inp=E("input");inp.value=pal[i];inp.maxLength=2;inp.size=2;inp.onchange=()=>{pal[i]=inp.value.toUpperCase().padStart(2,"0");draw()}; w.append(inp);} return w;})()));
-  let grid=E("div","cards");
-  function draw(){ grid.replaceChildren(); for(const b of data.banks.filter(b=>role==="all"||b.role===role)){
-    const card=add(E("div","card"),E("small","", "Banque "+b.bank.toString(16).toUpperCase().padStart(2,"0")+" (#"+b.bank+")"),E("strong","",b.role),E("small","",(b.labels.slice(0,3).join(" · ")||"non cartographié")));
-    const im=E("img"); im.style.width="128px"; im.style.imageRendering="pixelated"; im.style.background="#000"; im.src="/api/sprite/preview/"+b.bank+"?pal="+pal.join(","); card.append(im);
-    const bar=add(E("div","toolbar"), btn("Ouvrir en CHR",()=>{currentBank=b.bank; currentTile=0; switchPage("chr");}), btn("PNG",()=>{let a=E("a");a.href="/api/resource/chr/"+b.bank+"/png";a.download="chr_bank_"+b.bank+".png";a.click();}), btn("Exporter brut",async()=>{let r=await api("/api/resource/chr/"+b.bank+"/tiles"); download("chr_bank_"+b.bank+".json",new Blob([JSON.stringify(r,null,2)],{type:"application/json"}));}));
-    card.append(bar); grid.append(card);
-  }}
-  main.append(panel("PARTIE 1 — Choisir une banque CHR (sprites/décors)",controls,grid,E("p","hint","Les banques OBJ/sprites sont utilisées par les joueurs, ballon, arbitre, filet, HUD. Les modifier en mode expert peut affecter plusieurs écrans si partagées. L'aperçu utilise la palette choisie (indices NES 00-3F).")));
-  draw();
+  main.append(title("Sprites / Personnages — Atelier assemblé","Édite une seule pose d'un personnage puis génère automatiquement toutes ses animations (ou reviens en arrière en 1 clic). Toutes les poses utilisent leurs vraies banques CHR (match ou victoire) et les planches 2 Ko complètes sont éditables en dessous."));
+  let meta=await api("/api/sprites/metasprites"); if(seq!==viewSeq) return;
+  const rgbOf=hex=>cat.palette[parseInt(hex,16)&63]||[0,0,0];
+  let curChar=meta.characters[spriteCharIdx]||meta.characters[0];
+  const curPoses=()=>curChar.pose_set==="victory"?(meta.victory_poses||[]):meta.poses;
+  let rawPairTiles=[];
+  let sheetTiles=[];
+
+  const getTile=(baseBank,rawArr,t)=>project.chr[String(baseBank*64+t)]||rawArr[t]||new Array(64).fill(0);
+
+  // Render an assembled metasprite pose onto a canvas (size = pose.width x pose.height)
+  function drawPose(canvas, pose, baseBank, rawArr, p0, p1, showGrid, checkerBg){
+    const w=pose.width, h=pose.height;
+    canvas.width=w; canvas.height=h;
+    const ctx=canvas.getContext("2d");
+    if(checkerBg){
+      for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+        ctx.fillStyle=((x+y)%2===0)?"#151f29":"#0f171f";
+        ctx.fillRect(x,y,1,1);
+      }
+    }else{
+      ctx.fillStyle="#0d151d"; ctx.fillRect(0,0,w,h);
+    }
+    const pals=[p0.map(rgbOf), p1.map(rgbOf), p0.map(rgbOf), p1.map(rgbOf)];
+    for(let k=pose.sprites.length-1;k>=0;k--){
+      const sp=pose.sprites[k];
+      const pix=getTile(baseBank,rawArr,sp.tile);
+      const pal=pals[sp.pal&3];
+      const sx=pose.ox+sp.dx, sy=pose.oy+sp.sy;
+      for(let py=0;py<8;py++) for(let px=0;px<8;px++){
+        const v=pix[(sp.vflip?7-py:py)*8+(sp.hflip?7-px:px)]&3;
+        if(v===0) continue;
+        const xx=sx+px, yy=sy+py;
+        if(xx>=0&&xx<w&&yy>=0&&yy<h){
+          ctx.fillStyle="rgb("+pal[v].join(",")+")";
+          ctx.fillRect(xx,yy,1,1);
+        }
+      }
+    }
+    if(showGrid){
+      ctx.strokeStyle="#74d8df66"; ctx.lineWidth=.35;
+      for(const sp of pose.sprites){
+        ctx.strokeRect(pose.ox+sp.dx+.15,pose.oy+sp.sy+.15,7.7,7.7);
+      }
+    }
+  }
+
+  // Map pixel (x,y) on the assembled pose -> topmost OAM sprite tile & local (tx,ty)
+  function hitPose(pose, x, y){
+    for(let k=0;k<pose.sprites.length;k++){
+      const sp=pose.sprites[k];
+      const lx=x-(pose.ox+sp.dx), ly=y-(pose.oy+sp.sy);
+      if(lx>=0&&lx<8&&ly>=0&&ly<8){
+        return {sp, tx:sp.hflip?7-lx:lx, ty:sp.vflip?7-ly:ly};
+      }
+    }
+    return null;
+  }
+
+  // --- PARTIE 1 : PERSONNAGES ASSEMBLÉS (METASPRITES) ---
+  const charSel=select(meta.characters.map((ch,i)=>[String(i),ch.name+" (Banques "+ch.bank+"+"+(ch.bank+1)+")"]),String(spriteCharIdx),async v=>{
+    spriteCharIdx=+v; curChar=meta.characters[spriteCharIdx];
+    spritePoseIdx=0;
+    spritePal0=[...curChar.pal0]; spritePal1=[...curChar.pal1];
+    rebuildPoseStrip();
+    await loadCharPair();
+  });
+  const mainCanvas=E("canvas"), poseTitle=E("h3","",""), poseInfo=E("div","hint",""), poseStripLbl=E("div","label","");
+  const pal0Bar=E("div","sprite-pal-bar"), pal1Bar=E("div","sprite-pal-bar"), swBox=E("div","swatches");
+  const poseStrip=E("div","pose-strip");
+
+  function rebuildPoseStrip(){
+    const plist=curPoses();
+    if(!plist.some(p=>p.id===spritePoseIdx)) spritePoseIdx=plist[0]?.id??0;
+    poseStripLbl.textContent="Choisir une des "+plist.length+" poses assemblées ("+curChar.name+")";
+    poseStrip.replaceChildren();
+    for(const pose of plist){
+      const cv=E("canvas");
+      const b=add(E("button","pose-btn"), cv, E("small","",pose.name));
+      b.type="button"; b.dataset.pid=String(pose.id);
+      b.onclick=()=>{spritePoseIdx=pose.id; redrawCharacter();};
+      poseStrip.append(b);
+    }
+  }
+
+  function makePalRow(targetArr, container, labelPrefix){
+    container.replaceChildren();
+    for(let i=0;i<4;i++){
+      const sw=E("span","sw"); sw.style.backgroundColor="rgb("+rgbOf(targetArr[i]).join(",")+")";
+      const sel=select(cat.palette.map((c,k)=>[k.toString(16).toUpperCase().padStart(2,"0"),k.toString(16).toUpperCase().padStart(2,"0")]),targetArr[i],v=>{
+        targetArr[i]=v; sw.style.backgroundColor="rgb("+rgbOf(v).join(",")+")";
+        rebuildSwatches(); redrawCharacter();
+      });
+      container.append(add(E("div","sprite-pal-slot"),E("small","hint",i===0?"0":labelPrefix+i),sw,sel));
+    }
+  }
+  function rebuildSwatches(){
+    swBox.replaceChildren();
+    const names=["0 · Gomme (transparent)","1 · Contour / cheveux","2 · Couleur (short / détail)","3 · Peau / clair"];
+    for(let i=0;i<4;i++){
+      const c=rgbOf(spritePal1[i]);
+      const lum=c[0]*0.299+c[1]*0.587+c[2]*0.114;
+      const b=btn(String(i),()=>{spriteColor=i; for(const ch of swBox.children)ch.classList.toggle("chosen",+ch.dataset.idx===i)},i===spriteColor?"chosen":"");
+      b.dataset.idx=String(i); b.title=names[i];
+      b.style.backgroundColor=i===0?"#151f29":"rgb("+c.join(",")+")";
+      b.style.color=(i===0||lum<=135)?"#fff":"#000";
+      swBox.append(b);
+    }
+  }
+  function redrawCharacter(){
+    if(!rawPairTiles.length) return;
+    const plist=curPoses();
+    const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+    if(!pose) return;
+    spritePoseIdx=pose.id;
+    poseTitle.textContent=curChar.name+" — "+pose.name+" ("+pose.width+"×"+pose.height+" px, "+pose.sprites.length+" tuiles)";
+    drawPose(mainCanvas, pose, curChar.bank, rawPairTiles, spritePal0, spritePal1, spriteGrid, true);
+    const edited=Array.from({length:128},(_,t)=>project.chr[String(curChar.bank*64+t)]?1:0).reduce((a,b)=>a+b,0);
+    poseInfo.textContent=(edited?edited+" tuile(s) modifiée(s) sur ce personnage · ":"Aucune modification sur ce personnage · ")+"Modifie cette pose puis clique « ✨ Générer toutes les animations ».";
+    undoGenBtn.disabled=!(spriteGenUndo && spriteGenUndo.bank===curChar.bank);
+    for(const btnEl of poseStrip.children){
+      const pid=+btnEl.dataset.pid;
+      const pObj=plist.find(x=>x.id===pid);
+      if(!pObj) continue;
+      btnEl.classList.toggle("active",pid===spritePoseIdx);
+      const cv=btnEl.querySelector("canvas");
+      drawPose(cv, pObj, curChar.bank, rawPairTiles, spritePal0, spritePal1, false, false);
+    }
+  }
+  async function loadCharPair(){
+    const r=await api("/api/sprite/pair/"+curChar.bank+"/tiles");
+    if(seq!==viewSeq) return;
+    rawPairTiles=r.tiles;
+    makePalRow(spritePal1, pal1Bar, "Peau ");
+    makePalRow(spritePal0, pal0Bar, "Short ");
+    rebuildSwatches();
+    redrawCharacter();
+  }
+  function paintOnPose(e){
+    const plist=curPoses();
+    const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+    const r=mainCanvas.getBoundingClientRect();
+    const x=Math.floor((e.clientX-r.left)*pose.width/r.width);
+    const y=Math.floor((e.clientY-r.top)*pose.height/r.height);
+    const hit=hitPose(pose, x, y);
+    if(!hit) return;
+    const t=Array.from(getTile(curChar.bank, rawPairTiles, hit.sp.tile));
+    const idx=hit.ty*8+hit.tx;
+    if(t[idx]===spriteColor) return;
+    t[idx]=spriteColor;
+    const key=String(curChar.bank*64+hit.sp.tile);
+    const same=t.every((v,i)=>v===rawPairTiles[hit.sp.tile][i]);
+    edit(p=>{p.expert=true; if(same) delete p.chr[key]; else p.chr[key]=t;});
+    redrawCharacter();
+    if(spriteSheetBank===curChar.bank) redrawSheet();
+    status("Personnage modifié ("+curChar.name+" · tuile $"+hit.sp.tile.toString(16).toUpperCase().padStart(2,"0")+") · clique « ✨ Générer toutes les animations » ou « ⬇ Compiler la ROM ».","ok");
+  }
+  mainCanvas.onpointerdown=e=>{mainCanvas.setPointerCapture(e.pointerId); paintOnPose(e);};
+  mainCanvas.onpointermove=e=>{if(e.buttons===1) paintOnPose(e);};
+
+  const genAllBtn=btn("✨ Générer toutes les animations depuis cette pose",async()=>{
+    const plist=curPoses();
+    const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+    if(!pose||!rawPairTiles.length) return;
+    genAllBtn.disabled=true;
+    status("Génération automatique de toutes les animations depuis « "+pose.name+" »…");
+    try{
+      // Save exact snapshot of all 128 tiles BEFORE generation for 1-click Undo!
+      const snap={};
+      for(let t=0;t<128;t++){
+        const k=String(curChar.bank*64+t);
+        snap[k]=project.chr[k]?[...project.chr[k]]:null;
+      }
+      const curTiles=Array.from({length:128},(_,t)=>Array.from(getTile(curChar.bank,rawPairTiles,t)));
+      const res=await api("/api/sprites/propagate",{bank:curChar.bank,source_pose_id:pose.id,pose_set:curChar.pose_set||"match",tiles:curTiles});
+      if(seq!==viewSeq) return;
+      spriteGenUndo={bank:curChar.bank,poseName:pose.name,snap};
+      edit(p=>{
+        p.expert=true;
+        for(let t=0;t<128;t++){
+          const k=String(curChar.bank*64+t);
+          const arr=res.tiles[t];
+          if(arr.every((v,i)=>v===rawPairTiles[t][i])) delete p.chr[k];
+          else p.chr[k]=arr;
+        }
+      });
+      redrawCharacter();
+      if(spriteSheetBank===curChar.bank) redrawSheet();
+      status("✨ "+res.poses_updated+" animation(s) générées depuis « "+pose.name+" » ("+res.updated_tiles+" tuiles mises à jour"+(res.head_transferred?" · tête/coiffe transférée":"")+"). Tu peux revenir en arrière en 1 clic.","ok");
+    }catch(err){status(err.message,"error");}
+    finally{genAllBtn.disabled=false; undoGenBtn.disabled=!(spriteGenUndo && spriteGenUndo.bank===curChar.bank);}
+  },"primary");
+
+  const undoGenBtn=btn("↶ Retour arrière (annuler génération)",()=>{
+    if(!spriteGenUndo || spriteGenUndo.bank!==curChar.bank){status("Aucune génération récente à annuler sur ce personnage.","warn");return;}
+    const {snap,poseName}=spriteGenUndo;
+    spriteGenUndo=null;
+    edit(p=>{
+      for(const [k,val] of Object.entries(snap)){
+        if(val===null) delete p.chr[k];
+        else p.chr[k]=[...val];
+      }
+    });
+    redrawCharacter();
+    if(spriteSheetBank===curChar.bank) redrawSheet();
+    status("↶ Retour arrière effectué : animations restaurées à l'état juste avant la génération depuis « "+poseName+" ».","ok");
+  });
+  undoGenBtn.disabled=!(spriteGenUndo && spriteGenUndo.bank===curChar.bank);
+
+  const expPoseBtn=btn("Exporter pose PNG",()=>{
+    const plist=curPoses();
+    const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+    const c=E("canvas"); drawPose(c, pose, curChar.bank, rawPairTiles, spritePal0, spritePal1, false, false);
+    const ctx=c.getContext("2d"); const im=ctx.getImageData(0,0,c.width,c.height);
+    for(let i=0;i<im.data.length;i+=4){ if(im.data[i]===13&&im.data[i+1]===21&&im.data[i+2]===29) im.data[i+3]=0; }
+    ctx.putImageData(im,0,0);
+    c.toBlob(b=>download(curChar.id+"_pose_"+String(pose.id).padStart(2,"0")+".png",b));
+  });
+  const impPoseInput=E("input"); impPoseInput.type="file"; impPoseInput.accept="image/png,image/jpeg,image/webp";
+  impPoseInput.onchange=async()=>{
+    if(!impPoseInput.files[0]) return;
+    try{
+      const plist=curPoses();
+      const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+      const im=await img(await fileURL(impPoseInput.files[0]));
+      const c=E("canvas"); c.width=pose.width; c.height=pose.height;
+      const g=c.getContext("2d"); g.imageSmoothingEnabled=false; g.drawImage(im,0,0,pose.width,pose.height);
+      const data=g.getImageData(0,0,pose.width,pose.height).data;
+      const pals=[spritePal0.map(rgbOf), spritePal1.map(rgbOf), spritePal0.map(rgbOf), spritePal1.map(rgbOf)];
+      const touched=new Map();
+      for(let y=0;y<pose.height;y++) for(let x=0;x<pose.width;x++){
+        const hit=hitPose(pose,x,y); if(!hit) continue;
+        if(!touched.has(hit.sp.tile)) touched.set(hit.sp.tile, Array.from(getTile(curChar.bank,rawPairTiles,hit.sp.tile)));
+        const off=(y*pose.width+x)*4;
+        let v=0;
+        if(data[off+3]>=128){
+          const pal=pals[hit.sp.pal&3];
+          let best=1, bestD=1e9;
+          for(let ci=1;ci<4;ci++){
+            const d=(data[off]-pal[ci][0])**2+(data[off+1]-pal[ci][1])**2+(data[off+2]-pal[ci][2])**2;
+            if(d<bestD){bestD=d; best=ci;}
+          }
+          const d0=(data[off]-13)**2+(data[off+1]-21)**2+(data[off+2]-29)**2;
+          v=(d0<400 && d0<bestD)?0:best;
+        }
+        touched.get(hit.sp.tile)[hit.ty*8+hit.tx]=v;
+      }
+      let cnt=0;
+      edit(p=>{
+        p.expert=true;
+        for(const [tid,arr] of touched.entries()){
+          const key=String(curChar.bank*64+tid);
+          if(arr.every((v,i)=>v===rawPairTiles[tid][i])) delete p.chr[key];
+          else {p.chr[key]=arr; cnt++;}
+        }
+      });
+      redrawCharacter();
+      if(spriteSheetBank===curChar.bank) redrawSheet();
+      status("PNG importé sur "+pose.name+" ("+cnt+" tuile(s) modifiée(s)). Clique « ✨ Générer toutes les animations » pour propager.","ok");
+    }catch(err){status(err.message,"error");}
+    impPoseInput.value="";
+  };
+  const restPoseBtn=btn("Restaurer cette pose",()=>{
+    const plist=curPoses();
+    const pose=plist.find(p=>p.id===spritePoseIdx)||plist[0];
+    edit(p=>{for(const sp of pose.sprites) delete p.chr[String(curChar.bank*64+sp.tile)];});
+    redrawCharacter(); if(spriteSheetBank===curChar.bank) redrawSheet();
+    status("Pose restaurée.","ok");
+  });
+  const restCharBtn=btn("Restaurer ce personnage",()=>{
+    if(confirm("Annuler toutes les modifications sur "+curChar.name+" ?")){
+      spriteGenUndo=null;
+      edit(p=>{for(let t=0;t<128;t++) delete p.chr[String(curChar.bank*64+t)];});
+      redrawCharacter(); if(spriteSheetBank===curChar.bank) redrawSheet();
+      status("Personnage restauré.","ok");
+    }
+  });
+
+  rebuildPoseStrip();
+
+  main.append(panel("PARTIE 1 — Éditeur de personnage assemblé (vrai rendu match)",
+    add(E("div","toolbar"), field("Personnage (paire 2 Ko)",charSel), checkbox("Afficher les cadres de tuiles 8×8",spriteGrid,v=>{spriteGrid=v;redrawCharacter()})),
+    add(E("div","actionbar"), genAllBtn, undoGenBtn),
+    add(E("div","meta-studio"),
+      add(E("div"), poseTitle, add(E("div","meta-canvas-wrap"), mainCanvas), poseInfo),
+      add(E("div"),
+        E("div","label","Pinceau (cliquer / glisser directement sur le personnage)"),
+        swBox,
+        E("p","hint","0 = gomme (transparent) · 1 = contour/cheveux · 2 = short/détail · 3 = peau."),
+        field("Palette aperçu — Corps / Peau (OAM Pal 1)", pal1Bar),
+        field("Palette aperçu — Short / Maillot (OAM Pal 0)", pal0Bar),
+        add(E("div","toolbar"), expPoseBtn, restPoseBtn, restCharBtn),
+        field("Importer un PNG sur cette pose (redimensionné automatiquement)", impPoseInput)
+      )
+    ),
+    poseStripLbl,
+    poseStrip
+  ));
+
+  // --- PARTIE 2 : PLANCHES 2 Ko LISIBLES (16x8 TUILES = 128x64 px) — BALLON, ARBITRE, KABOOOM, VICTOIRE ---
+  const allSheets=[...meta.sheets, ...meta.characters.map(c=>({id:c.id,name:"Planche complète · "+c.name,bank:c.bank,pal:c.pal1}))];
+  let curSheet=allSheets.find(s=>s.bank===spriteSheetBank)||allSheets[0];
+  spriteSheetBank=curSheet.bank;
+  const sheetSel=select(allSheets.map(s=>[String(s.bank),s.name+" (Banques "+s.bank+"+"+(s.bank+1)+")"]),String(spriteSheetBank),async v=>{
+    spriteSheetBank=+v; curSheet=allSheets.find(s=>s.bank===spriteSheetBank)||allSheets[0];
+    spriteSheetPal=[...curSheet.pal]; await loadSheet();
+  });
+  const sheetCanvas=E("canvas"); sheetCanvas.width=128; sheetCanvas.height=64;
+  const sheetPalBar=E("div","sprite-pal-bar"), sheetSw=E("div","swatches"), sheetInfo=E("div","hint","");
+
+  function redrawSheet(){
+    if(!sheetTiles.length) return;
+    const cols=spriteSheetPal.map(rgbOf);
+    const ctx=sheetCanvas.getContext("2d");
+    for(let t=0;t<128;t++){
+      const px=getTile(spriteSheetBank, sheetTiles, t);
+      const tx=(t%16)*8, ty=Math.floor(t/16)*8;
+      for(let i=0;i<64;i++){
+        const c=cols[px[i]&3];
+        ctx.fillStyle="rgb("+c.join(",")+")";
+        ctx.fillRect(tx+(i%8),ty+(i>>3),1,1);
+      }
+    }
+    const edited=Array.from({length:128},(_,t)=>project.chr[String(spriteSheetBank*64+t)]?1:0).reduce((a,b)=>a+b,0);
+    sheetInfo.textContent="Planche 128×64 (16×8 tuiles = banques "+spriteSheetBank+"+"+(spriteSheetBank+1)+") · "+(edited?edited+" tuile(s) modifiée(s)":"originale ROM active");
+  }
+  function rebuildSheetSw(){
+    sheetSw.replaceChildren();
+    for(let i=0;i<4;i++){
+      const c=rgbOf(spriteSheetPal[i]);
+      const lum=c[0]*0.299+c[1]*0.587+c[2]*0.114;
+      const b=btn(String(i),()=>{spriteSheetColor=i; for(const ch of sheetSw.children)ch.classList.toggle("chosen",+ch.dataset.idx===i)},i===spriteSheetColor?"chosen":"");
+      b.dataset.idx=String(i);
+      b.style.backgroundColor="rgb("+c.join(",")+")";
+      b.style.color=lum>135?"#000":"#fff";
+      sheetSw.append(b);
+    }
+  }
+  async function loadSheet(){
+    const r=await api("/api/sprite/pair/"+spriteSheetBank+"/tiles");
+    if(seq!==viewSeq) return;
+    sheetTiles=r.tiles;
+    sheetPalBar.replaceChildren();
+    for(let i=0;i<4;i++){
+      const sw=E("span","sw"); sw.style.backgroundColor="rgb("+rgbOf(spriteSheetPal[i]).join(",")+")";
+      const sel=select(cat.palette.map((c,k)=>[k.toString(16).toUpperCase().padStart(2,"0"),k.toString(16).toUpperCase().padStart(2,"0")]),spriteSheetPal[i],v=>{
+        spriteSheetPal[i]=v; sw.style.backgroundColor="rgb("+rgbOf(v).join(",")+")"; rebuildSheetSw(); redrawSheet();
+      });
+      sheetPalBar.append(add(E("div","sprite-pal-slot"),E("small","hint",String(i)),sw,sel));
+    }
+    rebuildSheetSw(); redrawSheet();
+  }
+  function paintSheet(e){
+    const r=sheetCanvas.getBoundingClientRect();
+    const x=Math.floor((e.clientX-r.left)*128/r.width), y=Math.floor((e.clientY-r.top)*64/r.height);
+    if(x<0||x>=128||y<0||y>=64) return;
+    const tid=Math.floor(y/8)*16+Math.floor(x/8), lx=x%8, ly=y%8;
+    const t=Array.from(getTile(spriteSheetBank,sheetTiles,tid));
+    if(t[ly*8+lx]===spriteSheetColor) return;
+    t[ly*8+lx]=spriteSheetColor;
+    const key=String(spriteSheetBank*64+tid);
+    const same=t.every((v,i)=>v===sheetTiles[tid][i]);
+    edit(p=>{p.expert=true; if(same) delete p.chr[key]; else p.chr[key]=t;});
+    redrawSheet();
+    if(spriteSheetBank===curChar.bank) redrawCharacter();
+    status("Planche 2 Ko modifiée (Banques "+spriteSheetBank+"+"+(spriteSheetBank+1)+") · clique « ⬇ Compiler la ROM » pour exporter.","ok");
+  }
+  sheetCanvas.onpointerdown=e=>{sheetCanvas.setPointerCapture(e.pointerId); paintSheet(e);};
+  sheetCanvas.onpointermove=e=>{if(e.buttons===1) paintSheet(e);};
+
+  const expSheetBtn=btn("Exporter PNG 128×64",()=>{
+    sheetCanvas.toBlob(b=>download("sprites_2k_"+spriteSheetBank+"_"+(spriteSheetBank+1)+".png",b));
+  });
+  const impSheetInput=E("input"); impSheetInput.type="file"; impSheetInput.accept="image/png,image/jpeg,image/webp";
+  impSheetInput.onchange=async()=>{
+    if(!impSheetInput.files[0]) return;
+    try{
+      const im=await img(await fileURL(impSheetInput.files[0]));
+      const c=E("canvas"); c.width=128; c.height=64; const g=c.getContext("2d"); g.imageSmoothingEnabled=false; g.drawImage(im,0,0,128,64);
+      const a=g.getImageData(0,0,128,64).data; const cols=spriteSheetPal.map(rgbOf);
+      let cnt=0;
+      edit(p=>{
+        p.expert=true;
+        for(let t=0;t<128;t++){
+          const px=[];
+          for(let i=0;i<64;i++){
+            const x=(t%16)*8+(i%8), y=Math.floor(t/16)*8+(i>>3), off=(y*128+x)*4;
+            if(a[off+3]<128){px.push(0); continue;}
+            let best=0, bestD=1e9;
+            for(let ci=0;ci<4;ci++){
+              const d=(a[off]-cols[ci][0])**2+(a[off+1]-cols[ci][1])**2+(a[off+2]-cols[ci][2])**2;
+              if(d<bestD){bestD=d; best=ci;}
+            }
+            px.push(best);
+          }
+          const key=String(spriteSheetBank*64+t);
+          if(px.every((v,i)=>v===sheetTiles[t][i])) delete p.chr[key];
+          else {p.chr[key]=px; cnt++;}
+        }
+      });
+      redrawSheet();
+      if(spriteSheetBank===curChar.bank) redrawCharacter();
+      status("Planche 128×64 importée ("+cnt+" tuile(s) modifiée(s)).","ok");
+    }catch(err){status(err.message,"error");}
+    impSheetInput.value="";
+  };
+  const restSheetBtn=btn("Restaurer planche",()=>{
+    if(confirm("Annuler toutes les modifications de cette planche 2 Ko ?")){
+      edit(p=>{for(let t=0;t<128;t++) delete p.chr[String(spriteSheetBank*64+t)];});
+      redrawSheet(); if(spriteSheetBank===curChar.bank) redrawCharacter();
+      status("Planche restaurée.","ok");
+    }
+  });
+
+  main.append(panel("PARTIE 2 — Planches 2 Ko complètes (128×64 px : Ballon, Arbitre, KABOOOM!!, Victoire)",
+    add(E("div","toolbar"), field("Planche 2 Ko",sheetSel), field("Palette aperçu",sheetPalBar)),
+    add(E("div","sheet-canvas-wrap"), sheetCanvas),
+    sheetInfo,
+    add(E("div","toolbar"), sheetSw, expSheetBtn, restSheetBtn),
+    field("Importer une planche PNG 128×64", impSheetInput)
+  ));
+
+  await Promise.all([loadCharPair(), loadSheet()]);
 }
 
+let musicFilter="bgm",musicTargetTrack=2;
 async function musicPage(){
   let seq=viewSeq;
-  main.append(title("Musique / Sons / PRG — décomposition","Banques PRG audio et données. Export/import brut de même taille (expert) pour modifier musique/SFX sans déplacer les pointeurs. Toute modification PRG est sensible : conserver la taille exacte."));
-  let data=await api("/api/music/catalog"); if(seq!==viewSeq) return;
+  main.append(title("Musique & Sons NES (APU 2A03)","Écoute toutes les musiques et effets sonores réels de la ROM chargée (synthèse 2A03 fidèle : Pulse 1/2, Triangle, Noise) et convertis n'importe quel fichier audio (MP3, WAV, OGG, FLAC, M4A, MIDI) en vraie musique NES jouable sur console réelle."));
+  let [tData, data]=await Promise.all([api("/api/music/tracks"), api("/api/music/catalog")]);
+  if(seq!==viewSeq) return;
+
+  // --- PARTIE 1 : LECTEUR AUDIO NES EN DIRECT ---
+  const player=E("audio"); player.controls=true; player.style.width="100%";
+  const nowPlaying=E("div","hint","Clique sur « ▶ Écouter » sur n'importe quelle musique ou effet sonore ci-dessous.");
+  let currentBlobUrl=null;
+  async function playTrack(tr){
+    nowPlaying.textContent="Synthèse NES 2A03 en cours : "+tr.name+"…";
+    try{
+      const r=await fetch("/api/music/play/"+tr.id,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prg:project.prg||{}})});
+      if(!r.ok){let d;try{d=await r.json()}catch{}throw Error(d?.error||r.statusText)}
+      const blob=await r.blob();
+      if(currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+      currentBlobUrl=URL.createObjectURL(blob);
+      player.src=currentBlobUrl;
+      player.play().catch(()=>{});
+      const edited=!!(project.prg && project.prg["offset:"+parseInt(tr.prg_offset_hex,16).toString(16)]);
+      nowPlaying.textContent="▶ Lecture NES 2A03 : "+tr.name+(edited?" (version convertie dans le projet)":" ("+tData.rom_name+")")+" · canaux : "+tr.channels.join(", ");
+    }catch(e){nowPlaying.textContent="Erreur audio : "+e.message; status(e.message,"error");}
+  }
+
+  // --- PARTIE 2 : CONVERTISSEUR AUDIO (MP3/WAV/OGG/FLAC/MIDI) -> NES 2A03 ---
+  const editableTracks=tData.tracks.filter(t=>t.editable);
+  if(!editableTracks.some(t=>t.id===musicTargetTrack)) musicTargetTrack=editableTracks[0]?.id||2;
+  const targetSel=select(editableTracks.map(t=>[String(t.id),t.name+" ("+t.max_bytes+" octets max)"]),String(musicTargetTrack),v=>{musicTargetTrack=+v;});
+  const bpmInp=E("input"); bpmInp.type="number"; bpmInp.min=75; bpmInp.max=180; bpmInp.placeholder="Auto (détecté)";
+  const audioFile=E("input"); audioFile.type="file"; audioFile.accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.mid,.midi";
+  const convOut=E("div","hint","Choisis un fichier audio (MP3, WAV, OGG, FLAC, M4A ou MIDI) : le moteur extrait la mélodie (Pulse 1), l'harmonie (Pulse 2), la basse (Triangle) et les percussions (Noise) dans le format natif Super Spike V'Ball.");
+  const convBtn=btn("🎵 Convertir en musique NES (2A03) et appliquer",async()=>{
+    if(!audioFile.files[0]){status("Choisis d'abord un fichier audio ou MIDI.","warn");return;}
+    convBtn.disabled=true; convOut.textContent="Analyse spectrale et conversion en bytecode NES 2A03…";
+    status("Conversion audio → NES 2A03 en cours…");
+    try{
+      const f=audioFile.files[0];
+      const b64=bytesToB64(new Uint8Array(await f.arrayBuffer()));
+      const res=await api("/api/music/convert",{track_id:musicTargetTrack,filename:f.name,audio:b64,bpm:bpmInp.value?+bpmInp.value:null});
+      if(seq!==viewSeq) return;
+      edit(p=>{p.expert=true; p.prg??={}; p.prg[res.prg_key]=res.prg_hex;});
+      player.src=res.wav_url;
+      player.play().catch(()=>{});
+      nowPlaying.textContent="▶ Aperçu immédiat NES 2A03 : "+res.track_name+" ("+f.name+")";
+      convOut.textContent="✅ Converti sur "+res.track_name+" · "+res.used_bytes+"/"+res.budget_bytes+" octets · "+res.bpm+" BPM · boucle "+res.loop_seconds+" s · notes P1:"+res.notes_p1+" P2:"+res.notes_p2+" Tri:"+res.notes_tri+" Batt:"+res.hits_noise+". Clique « ⬇ Compiler la ROM » pour exporter.";
+      convOut.className="result-text ok";
+      status("Musique NES convertie et appliquée ("+res.used_bytes+"/"+res.budget_bytes+" o).","ok");
+      drawTracks();
+    }catch(e){convOut.textContent=e.message; convOut.className="result-text error"; status(e.message,"error");}
+    finally{convBtn.disabled=false;}
+  },"primary");
+  const undoTrackBtn=btn("↶ Annuler la conversion sur cette piste",()=>{
+    const tr=editableTracks.find(t=>t.id===musicTargetTrack);
+    if(!tr) return;
+    const key="offset:"+parseInt(tr.prg_offset_hex,16).toString(16);
+    if(!project.prg || !project.prg[key]){status("Aucune conversion en attente sur cette piste.","warn");return;}
+    edit(p=>{delete p.prg[key];});
+    convOut.textContent="Conversion annulée sur "+tr.name+".";
+    convOut.className="hint";
+    status("Piste musicale restaurée.","ok");
+    drawTracks();
+  });
+
+  main.append(panel("PARTIE 1 — Lecteur NES 2A03 en direct ("+tData.rom_name+")", player, nowPlaying));
+  main.append(panel("PARTIE 2 — Importer un fichier audio / MIDI → Musique NES réelle",
+    add(E("div","half"), field("Piste musicale à remplacer", targetSel), field("Tempo BPM (facultatif)", bpmInp)),
+    field("Fichier audio (MP3, WAV, OGG, FLAC, M4A ou MIDI)", audioFile),
+    add(E("div","actionbar"), convBtn, undoTrackBtn),
+    convOut
+  ));
+
+  // --- PARTIE 3 : LISTE DES 44 PISTES (BGM & SFX) ---
+  const filterSel=select([["bgm","Musiques (BGM 01–20)"],["sfx","Effets sonores (SFX 01–24)"],["all","Toutes les pistes (44)"]],musicFilter,v=>{musicFilter=v; drawTracks();});
+  const trackList=E("div","list");
+  function drawTracks(){
+    trackList.replaceChildren();
+    for(const tr of tData.tracks.filter(x=>musicFilter==="all"||x.kind===musicFilter)){
+      const key="offset:"+parseInt(tr.prg_offset_hex,16).toString(16);
+      const inProj=!!(project.prg && project.prg[key]);
+      const badge=inProj?"modifiée (projet)":(tr.modified_vs_original?"modifiée (ROM)":(tr.alias_of?"alias #"+tr.alias_of:(tr.kind==="bgm"?tr.max_bytes+" o":"SFX")));
+      const row=add(E("div","team-row"),
+        add(E("div"), E("b","",tr.name), E("div","hint",tr.header_cpu_hex+" · PRG "+tr.prg_offset_hex+" · canaux ["+tr.channels.join(",")+"]")),
+        E("span","pill",badge),
+        add(E("div","toolbar"),
+          btn("▶ Écouter",()=>playTrack(tr),"primary"),
+          ...(tr.editable?[btn("Cibler",()=>{musicTargetTrack=tr.id; targetSel.value=String(tr.id); status("Piste cible : "+tr.name,"ok");})]:[])
+        )
+      );
+      trackList.append(row);
+    }
+  }
+  drawTracks();
+  main.append(panel("PARTIE 3 — Catalogue des musiques & effets sonores de la ROM", field("Afficher",filterSel), trackList));
+
+  // --- PARTIE 4 : BANQUES PRG BRUTES (EXPERT) ---
+  const prgDetails=E("details"); prgDetails.append(E("summary","","Options avancées — Banques PRG brutes 8 Kio (export / import .bin)"));
   let list=E("div","list");
   for(const b of data.banks){
-    const row=add(E("div","team-row"), add(E("div"),E("b","", "PRG Bank "+b.bank+" ("+(b.audio?"AUDIO":"données")+")"),E("div","hint",b.role+" · "+b.used_bytes+"/8192 octets utilisés")), E("span","pill",b.audio?"musique/SFX":"PRG"));
+    const row=add(E("div","team-row"), add(E("div"),E("b","", "PRG Bank "+b.bank+" ("+(b.audio?"AUDIO":"données")+")"+(b.modified_vs_original?" · MODIFIÉE":"")),E("div","hint",b.role+" · "+b.used_bytes+"/8192 octets utilisés ("+data.rom_name+")")), E("span","pill",b.modified_vs_original?"modifiée":(b.audio?"musique/SFX":"PRG")));
     const file=E("input"); file.type="file"; file.accept=".bin,application/octet-stream"; file.disabled=!project.expert;
     file.onchange=async()=>{ if(!file.files[0])return; try{ let buf=new Uint8Array(await file.files[0].arrayBuffer()); if(buf.length!==8192)throw Error("La banque PRG doit faire exactement 8192 octets"); let hex=[...buf].map(x=>x.toString(16).padStart(2,"0")).join(""); edit(p=>{p.prg??={};p.prg["bank:"+b.bank]=hex}); status("Banque PRG "+b.bank+" chargée dans le projet (expert). Compiler pour appliquer.","ok"); }catch(e){status(e.message,"error")}};
     const exp=btn("Exporter .bin",async()=>{ const r=await api("/api/prg/bank/"+b.bank); const bytes=Uint8Array.from(r.hex.match(/../g).map(x=>parseInt(x,16))); download("prg_bank_"+String(b.bank).padStart(2,"0")+".bin",new Blob([bytes],{type:"application/octet-stream"})); });
@@ -313,15 +820,16 @@ async function musicPage(){
     row.append(add(E("div","toolbar"),exp,file,clear)); list.append(row);
   }
   let expert=checkbox("Mode expert PRG (autoriser import/remplacement brut des banques)",project.expert,v=>edit(p=>p.expert=v,true));
-  main.append(panel("PARTIE 1 — Banques PRG (musique / sons / données)",expert,E("p","warn","Les banques 0-1 contiennent le moteur audio APU et les séquences musicales/SFX. Remplacement uniquement à taille identique (8192 o) — aucune relocalisation, pointeurs intacts. Tester dans FCEUX (musique + SFX + gameplay) avant usage."),list));
+  prgDetails.append(expert, list);
+  main.append(panel("PARTIE 4 — Banques PRG (expert)", prgDetails));
 }
 
 async function archPage(){
  let seq=viewSeq;
- main.append(title("Explorateur ROM & Moteur NES (MMC3)","Cartographie technique live extraite directement de original.nes : 16 banques PRG (128 Kio), 128→256 banques CHR TLROM, ordonnanceur NMI, RAM et moteur multi-split 4 bandes (IRQ y=48/72/96)."));
  let a=await api("/api/architecture");if(seq!==viewSeq)return;
+ main.append(title("Explorateur ROM & Moteur NES (MMC3)","Cartographie technique live extraite directement de "+a.active_rom_name+" ("+(a.is_original?"ROM originale":"ROM modifiée")+") : 16 banques PRG ("+a.prg_kib+" Kio), "+a.chr_kib+" banques CHR ("+a.chr_kib+" Kio), ordonnanceur NMI, RAM et moteur multi-split 4 bandes."));
  let cards=E("div","cards");
- for(let [k,v,sub] of [["Mapper",a.mapper,"3 IRQ HBlank chaînés (y=48, 72, 96)"],["PRG ROM",a.prg_kib+" Kio","16 banques 8 Kio · RLE sans perte Banks 7 & 11"],["CHR ROM",a.chr_kib+" → 256 Kio","TLROM standard · 8 banques privées / terrain"],["Terrains MMC3",Object.keys(a.mmc3_stages).length+" / 8","508 tuiles uniques + public animé · 8 simultanés"]])
+ for(let [k,v,sub] of [["ROM active",a.active_rom_name,a.is_original?"Originale vérifiée":"Modifiée · SHA "+a.active_rom_sha.slice(0,12)],["PRG ROM",a.prg_kib+" Kio","16 banques 8 Kio · RLE sans perte Banks 7 & 11"],["CHR ROM",a.chr_kib+" Kio",a.empty_chr_banks.length+" banques 1 Kio vides sur "+a.chr_kib],["Terrains MMC3 actifs",a.active_mmc3_stages.length+" / 8",a.active_mmc3_stages.length?a.active_mmc3_stages.join(", "):"Aucun terrain 4-Bandes dans cette ROM"]])
   cards.append(add(E("div","card"),E("small","",k),E("strong","",v),E("small","",sub)));
  main.append(cards);
  main.append(panel("Cartographie des 16 banques PRG (8 Kio)",E("pre","summary-lines",a.prg_banks.map(b=>"Bank "+String(b.bank).padStart(2," ")+" ("+b.prg_offset+") · "+String(b.used_bytes).padStart(4," ")+"/8192 o · libres:"+String(b.free_zero_run).padStart(4," ")+" o · tag $BFFF="+b.last_byte_tag+" · "+b.role).join("\n"))));
@@ -330,22 +838,31 @@ async function archPage(){
 async function compile(){
  if(busy)return;busy=true;$("#build").disabled=true;status("Compilation et vérification IPS…");
  let body=$("#resultBody");body.replaceChildren(E("p","","Compilation locale en cours…"));$("#result").showModal();
- try{lastCompile=await api("/api/compile",project);let r=lastCompile.report;let hasMmc3=r.modified_ranges.some(a=>a.category==="stage_engine_mmc3");body.replaceChildren(add(E("div","cards"),add(E("div","card"),E("small","","Octets modifiés"),E("strong","",r.total_bytes_changed)),add(E("div","card"),E("small","","Moteur / Code"),E("strong","ok",hasMmc3?"MMC3 Split (NES réelle)":"Intact"))),E("p","digest",r.patched_sha256),add(E("div","toolbar"),btn("Télécharger ROM .nes",()=>download("super_spike_custom.nes",b64Blob(lastCompile.rom,"application/octet-stream")),"primary"),btn("Télécharger patch IPS",()=>download("super_spike_custom.ips",b64Blob(lastCompile.patch,"application/octet-stream"))),btn("Rapport JSON",()=>download("diff_report.json",new Blob([JSON.stringify(r,null,2)],{type:"application/json"})))),E("pre","summary-lines",r.modified_ranges.map(a=>a.category+" · "+a.file_offset_start_hex+"–"+a.file_offset_end_hex+" ("+a.length_bytes+" oct.)").join("\n")||"Aucune modification."));status("Compilation valide · IPS réappliqué avec succès","ok")}
+ try{lastCompile=await api("/api/compile",project);let r=lastCompile.report;let hasMmc3=r.modified_ranges.some(a=>a.category==="stage_engine_mmc3");body.replaceChildren(add(E("div","cards"),add(E("div","card"),E("small","","Octets modifiés"),E("strong","",r.total_bytes_changed)),add(E("div","card"),E("small","","Moteur / Code"),E("strong","ok",hasMmc3?"MMC3 Split (NES réelle)":(r.incremental_base?"Incrémental ("+r.incremental_base+")":"Intact")))),E("p","digest",r.patched_sha256),add(E("div","toolbar"),btn("Télécharger ROM .nes",()=>download("super_spike_custom.nes",b64Blob(lastCompile.rom,"application/octet-stream")),"primary"),btn("Télécharger patch IPS",()=>download("super_spike_custom.ips",b64Blob(lastCompile.patch,"application/octet-stream"))),btn("Rapport JSON",()=>download("diff_report.json",new Blob([JSON.stringify(r,null,2)],{type:"application/json"}))),btn("📥 Charger dans l'éditeur",async()=>{try{await api("/api/rom/load",{rom:lastCompile.rom,name:"super_spike_custom.nes"});cat=await api("/api/catalog");updateSourceBadge();$("#result").close();status("ROM compilée chargée comme ROM active.","ok");render()}catch(err){status(err.message,"error")}})),E("pre","summary-lines",r.modified_ranges.map(a=>a.category+" · "+a.file_offset_start_hex+"–"+a.file_offset_end_hex+" ("+a.length_bytes+" oct.)").join("\n")||"Aucune modification."));status("Compilation valide · IPS réappliqué avec succès","ok")}
  catch(e){body.replaceChildren(E("p","error",e.message));status("Compilation refusée : "+e.message,"error")}finally{busy=false;$("#build").disabled=false}
 }
 $("#closeResult").onclick=()=>$("#result").close();$("#build").onclick=compile;
 $("#undo").onclick=()=>{if(hist.length){future.push(clone(project));project=hist.pop();revision++;counts();render()}};
 $("#redo").onclick=()=>{if(future.length){hist.push(clone(project));project=future.pop();revision++;counts();render()}};
 $("#reset").onclick=()=>{if(confirm("Créer un projet vide ? Les modifications non exportées seront perdues.")){edit(()=>{project=fresh()},true)}};
-$("#saveProject").onclick=()=>download("spike_project.json",new Blob([JSON.stringify(project,null,2)],{type:"application/json"}));
+$("#saveProject").onclick=async()=>{
+ try{
+  const r=await api("/api/project/save",project);
+  download("spike_project.json",new Blob([JSON.stringify(project,null,2)],{type:"application/json"}));
+  status("Projet sauvegardé sur disque ("+r.path+") et téléchargé.","ok");
+ }catch(e){
+  download("spike_project.json",new Blob([JSON.stringify(project,null,2)],{type:"application/json"}));
+  status("Projet téléchargé (erreur sauvegarde locale : "+e.message+")","warn");
+ }
+};
 $("#loadProject").onclick=()=>$("#projectFile").click();$("#projectFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let j=JSON.parse(await f.text());if(j.source_sha256!==cat.sha)throw Error("SHA-256 de projet incompatible");for(let k of ["teams","affiliations","stages","screens","chr"])if(k in j&&(!j[k]||typeof j[k]!=="object"||Array.isArray(j[k])))throw Error("Projet invalide : "+k);edit(()=>{project={...fresh(),...j}},true);status("Projet chargé","ok")}catch(err){status(err.message,"error")}e.target.value=""};
 $("#verifyROM").onclick=()=>$("#romFile").click();$("#romFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{
   let buf=await f.arrayBuffer();
-  let hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",buf))).map(x=>x.toString(16).padStart(2,"0")).join("");
-  // load ROM into editor as current base so previews show real modified state
-  const b64=btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const b64=bytesToB64(new Uint8Array(buf));
   const r=await api("/api/rom/load",{rom:b64,name:f.name});
-  status((r.is_original?"ROM originale chargée":"ROM modifiée chargée : "+f.name+" — l'aperçu affiche maintenant l'état réel de cette ROM"),"ok");
+  cat=await api("/api/catalog");
+  updateSourceBadge();
+  status((r.is_original?"ROM originale chargée":"ROM modifiée chargée : "+f.name+(r.expanded?" (MMC3 256 Kio CHR)":"")+" — toutes les ressources affichées proviennent de cette ROM"),"ok");
   render();
 }catch(err){status(err.message,"error")}e.target.value=""};
 for(let n of document.querySelectorAll("nav button"))n.onclick=()=>switchPage(n.dataset.page);
@@ -353,5 +870,5 @@ for(let n of document.querySelectorAll("nav button"))n.onclick=()=>switchPage(n.
   cat=await api("/api/catalog");project=fresh();
   try{const d=await api("/api/project/default"); if(d && d.project){project={...fresh(),...d.project}; status("Projet chargé automatiquement ("+(d.path||"spike_project.json")+") — les modifications sont affichées.","ok");}}
   catch(e){ console.warn("default project",e); }
-  $("#sourceStatus").textContent="Source vérifiée · MMC3";counts();render();
+  updateSourceBadge();counts();render();
 }catch(e){main.textContent=e.message;status(e.message,"error")}})();

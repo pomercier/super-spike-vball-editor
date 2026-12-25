@@ -1,6 +1,6 @@
 <!doctype html>
-<html lang="fr">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPIKE STUDIO WEB · Éditeur ROM NES</title><link rel="stylesheet" href="./style.css"></head>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPIKE STUDIO WEB · NES ROM Editor</title><link rel="stylesheet" href="./style.css"></head>
 <body>
 <header class="top"><div class="brand"><span class="logo">SV</span><div><b>SPIKE STUDIO WEB</b><small>Online NES ROM editor (2C02/MMC3)</small></div></div><div class="topactions"><span id="sourceStatus" class="status">No ROM loaded</span><button id="verifyROM" class="ghost" style="display:none">Vérifier</button><input type="file" id="romFile" accept=".nes" hidden><button id="saveProject" class="ghost">💾 Save project</button><button id="loadProject" class="ghost">📂 Open project</button><input type="file" id="projectFile" accept=".json,application/json" hidden><button id="build" class="primary">⬇ Download modified ROM</button></div></header>
 <div class="workspace">
@@ -8,8 +8,10 @@
 <nav id="nav">
 <button data-page="home" class="active"><span>◉</span> Home / Load ROM</button>
 <button data-page="stages"><span>▧</span> 1. Stages (backgrounds)</button>
-<button data-page="chr"><span>▦</span> 2. CHR tiles (sprites/backgrounds)</button>
-</nav><div class="sidebar-footer"><b>How to use</b><small>1) Load your .nes ROM<br>2) Edit stage/palette/tiles<br>3) Download modified ROM</small><hr><p>Everything runs in your browser. The ROM is not uploaded.</p></div></aside>
+<button data-page="chr"><span>▦</span> 2. CHR tiles (sprites/bg)</button>
+<button data-page="music"><span>♫</span> 3. Music &amp; Audio (2A03)</button>
+<button data-page="patcher"><span>⚡</span> 4. IPS Patcher</button>
+</nav><div class="sidebar-footer"><b>How to use</b><small>1) Load your .nes ROM<br>2) Apply an .ips patch or edit stages / CHR / music<br>3) Download modified ROM</small><hr><p>Everything runs 100% locally in your browser. No ROM is uploaded.</p></div></aside>
 <main id="main"><div class="loading">Loading…</div></main></div>
 <footer class="foot"><span id="footStatus">Ready</span><span id="counts"></span></footer>
 <script src="./data.js"></script>

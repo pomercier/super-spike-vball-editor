@@ -36,11 +36,12 @@ https://pomercier.github.io/super-spike-vball-editor/
 
 ## What can be edited
 
-- **Stages/backgrounds**: image import (local full engine), palette, nametable/tile data, MMC3 4-band high-fidelity path for supported stages.
-- **Sprites/CHR**: CHR banks/tiles (2bpp), palette preview, export/import.
-- **Screens/map/portraits/intros**: mapped screen groups and palettes.
-- **Names/text**: team/location/affiliation text fields (validated).
-- **Music/PRG (expert, safe mode)**: raw PRG bank export/import with **same-size only** replacement (no pointer relocation).
+- **Stages/backgrounds**: image import (local full engine), palette, nametable/tile data, **Ultimate 4-Band Multi-Split MMC3 engine** (256 KiB CHR TLROM, 3 cycle-exact HBlank IRQs at `y=48/72/96`, 508 unique tiles/stage, live non-repetitive crowd bank-flip, all 8 match stages simultaneously).
+- **Sprites / Characters (Assembled Metasprites)**: full-body character editor decoded from PRG Bank 4 (`$8048`, 25 unique match poses + 4 Victory poses on Bank 110+111), direct painting & PNG import, **1-click single-pose → all-animations generator** with explicit rollback, plus readable `128×64` 2 KiB sheets (ball, referee, `KABOOOM!!`, victory).
+- **Music & SFX (NES 2A03 APU)**: live in-browser 2A03 chiptune player for all 44 tracks (20 BGM + 24 SFX, Pulse 1/2, Triangle, Noise) + **Audio/MIDI (`.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`, `.mid`) → native NES 2A03 bytecode converter** fitting cleanly in-place inside PRG Banks 0–1.
+- **Online IPS Patcher** (`docs/` GitHub Pages): apply any `.ips` patch (including 384 KiB MMC3 4-Band 256 KiB CHR expansion patches) directly in your browser.
+- **Screens/map/portraits/intros**: mapped screen groups and live ROM palettes.
+- **Names/text**: team/location/affiliation text fields (live decoded from the loaded ROM).
 
 ## Real NES compatibility rules (must keep)
 

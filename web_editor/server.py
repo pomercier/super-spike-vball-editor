@@ -51,8 +51,87 @@ def home():return send_file(HERE/"index.html")
 def js():return send_file(HERE/"app.js")
 @app.get("/style.css")
 def css():return send_file(HERE/"style.css")
-def bank_usage():
-    d={i:[] for i in range(128)}
+def chr_bank_count(rom=None):
+    data=ACTIVE_ROM["rom"] if rom is None else rom
+    return max(128,(len(data)-HEADER["chr_file_offset"])//1024)
+
+def decode_stage_name_from_rom(rom,s):
+    for o in s["name"].get("occurrences",[]):
+        if o.get("context")=="map_label":continue
+        if "prg_offset_hex" in o and "max_bytes" in o:
+            poff=16+int(o["prg_offset_hex"],16); n=o["max_bytes"]
+            raw=rom[poff:poff+n]
+            chars=[]; ok=True
+            for b in raw:
+                if b==63:chars.append(" ")
+                elif 0<=b<=25:chars.append(chr(65+b))
+                else:ok=False;break
+            if ok and chars:
+                txt="".join(chars).rstrip()
+                if txt:return txt
+    return s["name"]["original"]
+
+def decode_team_from_rom(rom,t):
+    from team_codec import decode as team_decode
+    from inventory_teams import FONT,G
+    rev_font={v:k for k,v in FONT.items()}
+    parts=[]; abbr=None
+    for o in t["occurrences"]:
+        if o["context"]=="victory":
+            off=16+int(o["prg_offset_hex"],16)
+            raw=rom[off:off+3]
+            if all(b==0x5b or 65<=b<=90 for b in raw):
+                abbr="".join(" " if b==0x5b else chr(b) for b in raw).rstrip()
+            else:
+                abbr=o["original_text"]
+            continue
+        try:
+            w=o["window"]; off=16+int(w["prg_offset_hex"],16)
+            plain=team_decode(rom[off:off+w["encoded_bytes"]])
+            if o["storage_type"]=="prg_text":
+                sl=plain[o["field_offset"]:o["field_offset"]+o["field_length"]]
+                parts.append("".join(rev_font.get(b,"?") for b in sl).rstrip())
+            else:
+                blank=int(o["pad_byte_hex"],16); n=o["max_tile_columns"]
+                r0=plain[o["row_offsets"][0]:o["row_offsets"][0]+n]
+                r1=plain[o["row_offsets"][1]:o["row_offsets"][1]+n]
+                glyph_map={}
+                for ch,(t0,t1) in G.items():
+                    b0=bytes(blank if x==0x9f else x for x in bytes.fromhex(t0))
+                    b1=bytes(blank if x==0x9f else x for x in bytes.fromhex(t1))
+                    glyph_map[(b0,b1)]=ch
+                i=0; out=[]
+                while i<n:
+                    if i+2<=n and (r0[i:i+2],r1[i:i+2]) in glyph_map:
+                        out.append(glyph_map[(r0[i:i+2],r1[i:i+2])]); i+=2
+                    elif (r0[i:i+1],r1[i:i+1]) in glyph_map:
+                        out.append(glyph_map[(r0[i:i+1],r1[i:i+1])]); i+=1
+                    elif r0[i]==blank and r1[i]==blank:
+                        i+=1
+                    else:
+                        out=None; break
+                parts.append("".join(out).rstrip() if out is not None else o["original_text"])
+        except Exception:
+            parts.append(o["original_text"])
+    name=" / ".join(parts) if parts else t["original_display_name"]
+    return name,abbr
+
+def decode_affiliation_from_rom(rom,a):
+    off=16+int(a["prg_offset_hex"],16)
+    raw=rom[off:off+14]
+    if all(b==0x48 or 0xc0<=b<=0xd9 for b in raw):
+        name="".join(" " if b==0x48 else chr(65+b-0xc0) for b in raw).rstrip()
+    else:
+        name=a["original_text"]
+    aoff=16+int(a["abbreviation_prg_offset_hex"],16)
+    araw=rom[aoff:aoff+2]
+    abbr=araw.decode("ascii") if all(65<=b<=90 for b in araw) else a["original_abbreviation"]
+    return name,abbr
+
+def bank_usage(rom=None):
+    data=ACTIVE_ROM["rom"] if rom is None else rom
+    total=chr_bank_count(data)
+    d={i:[] for i in range(total)}
     for s in STAGES.values():
         for b in s["chr_banks"]["background_1k_banks"]:d[b].append(s["name"]["original"]+" / fond")
         for slot,bb in s["chr_banks"]["sprite_2k_register_history"].items():
@@ -69,12 +148,24 @@ def bank_usage():
             for k,v in usages["banks"].items():
                 # Keep context details compact in UI; all proof remains in workspace.
                 d[int(k)].extend(sorted(set(x.split("/")[0]+" / "+x.rsplit("(",1)[-1].rstrip(")") for x in v)))
+    if total>128:
+        from mmc3_stage_engine import MMC3_STAGES,is_mmc3_split_stage_in_rom
+        band_labels=("Bande 3 (bannière/logos)","Bande 3 (bannière/logos)","Bande 2 (public repos)","Bande 2 (public repos)","Bande 1 (horizon/décor)","Bande 1 (horizon/décor)","Bande 2 (public joie)","Bande 2 (public joie)")
+        for sid,meta in MMC3_STAGES.items():
+            base=128+meta["slot"]*8
+            active=is_mmc3_split_stage_in_rom(data,sid)
+            sname=STAGES[sid]["name"]["original"]
+            prefix=f"{sname} / MMC3 {'actif' if active else 'slot libre'}"
+            for k,lbl in enumerate(band_labels):
+                if base+k<total:d[base+k].append(f"{prefix} · {lbl}")
     return {str(k):sorted(set(v)) for k,v in d.items()}
 @app.get("/api/architecture")
 def architecture():
-    """Live reverse-engineering cartography of Super Spike V'Ball (NES MMC3)."""
-    from mmc3_stage_engine import MMC3_STAGES, CHR_SLOTS
-    prg=ORIGINAL[16:16+131072];chr_data=ORIGINAL[16+131072:]
+    """Live reverse-engineering cartography extracted from the currently loaded ROM."""
+    from mmc3_stage_engine import MMC3_STAGES, CHR_SLOTS, is_mmc3_split_stage_in_rom
+    rom=ACTIVE_ROM["rom"]
+    prg=rom[16:16+131072];chr_data=rom[16+131072:]
+    total_chr_banks=len(chr_data)//1024
     roles={
         0:"Moteur audio APU (musiques, effets sonores, tables de canaux)",
         1:"Séquences musicales & données audio (paire logique 0, tag $BFFF=$00)",
@@ -102,7 +193,8 @@ def architecture():
             cur0=cur0+1 if x==0 else 0
             if cur0>best0:best0=cur0
         prg_banks.append({"bank":b,"pair":b//2,"prg_offset":f"0x{b*8192:05X}","used_bytes":nz,"free_zero_run":best0,"last_byte_tag":f"0x{chunk[-1]:02X}","role":roles[b]})
-    empty_chr=[b for b in range(128) if not any(chr_data[b*1024:(b+1)*1024])]
+    empty_chr=[b for b in range(total_chr_banks) if not any(chr_data[b*1024:(b+1)*1024])]
+    active_mmc3=[sid for sid in MMC3_STAGES if is_mmc3_split_stage_in_rom(rom,sid)]
     nmi_tasks=[
         {"bit":0,"addr":"$EBEC","role":"Recharge banques CHR sprites 2 Ko ($0324→R0, $0325→R1)"},
         {"bit":1,"addr":"$EDDF","role":"DMA palette BG/SPR vers $3F00 (table 0x1EE5B + 16×$0510)"},
@@ -124,7 +216,16 @@ def architecture():
         {"addr":"$0516","role":"Masque 6 bits de l'ordonnanceur VBlank NMI"},
         {"addr":"$07F9–$07FB","role":"Moteur MMC3 4-Bandes : phase IRQ (0..2), base CHR, masque anim public"},
     ]
-    return jsonify(sha=SHA,mapper="Nintendo MMC3 (iNES Mapper 4 · TLROM)",prg_kib=128,chr_kib=128,expanded_chr_kib=256,mmc3_4band=True,prg_banks=prg_banks,empty_chr_banks=empty_chr,mmc3_slots=CHR_SLOTS,mmc3_stages=MMC3_STAGES,nmi_tasks=nmi_tasks,ram_map=ram_map)
+    return jsonify(sha=SHA,active_rom_sha=ACTIVE_ROM["sha"],active_rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,mapper="Nintendo MMC3 (iNES Mapper 4 · TLROM)",prg_kib=128,chr_kib=total_chr_banks,expanded_chr_kib=256,mmc3_4band=True,active_mmc3_stages=active_mmc3,prg_banks=prg_banks,empty_chr_banks=empty_chr,mmc3_slots=CHR_SLOTS,mmc3_stages=MMC3_STAGES,nmi_tasks=nmi_tasks,ram_map=ram_map)
+@app.post("/api/project/save")
+def project_save():
+    obj=request.get_json()
+    if not isinstance(obj,dict) or obj.get("source_sha256")!=SHA:
+        raise ValueError("Projet incompatible avec la ROM originale")
+    target=ROOT/"spike_project.json"
+    dump_json(target,obj)
+    return jsonify(ok=True,path="spike_project.json",size=target.stat().st_size)
+
 @app.get("/api/project/default")
 def project_default():
     # Load local project if present so editor reflects real current work.
@@ -140,21 +241,39 @@ def project_default():
 
 @app.get("/api/catalog")
 def catalog():
+    rom=ACTIVE_ROM["rom"]
     teams=[]
     for t in TEAM["teams"]:
         if t["category"]=="circuit":continue
         occ=[o for o in t["occurrences"] if o["context"]!="victory"]
-        ab=next((o["original_text"] for o in t["occurrences"] if o["context"]=="victory"),None)
-        teams.append({"id":t["id"],"name":t["original_display_name"],"category":t["category"],"limits":[o.get("max_tile_columns",o["max_bytes"]) for o in occ],"allowed":next((o.get("allowed_characters") for o in occ if o.get("allowed_characters")),None),"abbreviation":ab})
-    aff=[{"id":a["id"],"name":a["original_text"],"abbr":a["original_abbreviation"]} for a in TEAM["affiliations"]]
-    from mmc3_stage_engine import is_mmc3_stage_supported
-    stages=[{"id":s["id"],"name":s["name"]["original"],"name_editable":s["name"]["editable"],"indices":s["stage_indices"],"slots":len(s["safe_chr_tiles"]),"editable_tiles":[t["tile_id"] for t in s["safe_chr_tiles"]],"palette":s["palettes"]["original_16_bytes_hex"],"palette_editable":s["palettes"]["editable_indices"],"dynamic":s["palettes"]["dynamic"],"cells":s["nametable"]["editable_cells"],"panorama_expanded":s["id"]=="los_angeles","mmc3_supported":is_mmc3_stage_supported(s["id"])} for s in STAGES.values()]
-    groups=[{"id":g["id"],"name":g["name"],"rect":g["rect_tiles"],"slots":len(g["safe_tiles"]),"editable_tiles":[t["tile_id"] for t in g["safe_tiles"]],"palettes":g["palette_records"],"contexts":[{"id":c["id"],"oam":c["oam_shadow_active"]} for c in g["contexts"]]} for g in GROUPS.values()]
-    return jsonify(sha=SHA,teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(),cursor_positions=MAP["cursor_positions"])
+        real_name,real_abbr=decode_team_from_rom(rom,t)
+        teams.append({"id":t["id"],"name":real_name,"original_name":t["original_display_name"],"category":t["category"],"limits":[o.get("max_tile_columns",o["max_bytes"]) for o in occ],"allowed":next((o.get("allowed_characters") for o in occ if o.get("allowed_characters")),None),"abbreviation":real_abbr,"original_abbreviation":next((o["original_text"] for o in t["occurrences"] if o["context"]=="victory"),None)})
+    aff=[]
+    for a in TEAM["affiliations"]:
+        rname,rabbr=decode_affiliation_from_rom(rom,a)
+        aff.append({"id":a["id"],"name":rname,"original_name":a["original_text"],"abbr":rabbr,"original_abbr":a["original_abbreviation"]})
+    from mmc3_stage_engine import is_mmc3_stage_supported,is_mmc3_split_stage_in_rom,MMC3_STAGES
+    stages=[]
+    for s in STAGES.values():
+        poff=16+int(s["palettes"]["prg_offset_hex"],16)
+        real_pal=[f"{b:02x}" for b in rom[poff:poff+16]]
+        real_name=decode_stage_name_from_rom(rom,s)
+        mmc3_act=is_mmc3_split_stage_in_rom(rom,s["id"])
+        chr_base=rom[16+0x16100+MMC3_STAGES[s["id"]]["stage_idx"]] if mmc3_act else None
+        stages.append({"id":s["id"],"name":real_name,"original_name":s["name"]["original"],"name_editable":s["name"]["editable"],"indices":s["stage_indices"],"slots":len(s["safe_chr_tiles"]),"editable_tiles":[t["tile_id"] for t in s["safe_chr_tiles"]],"palette":real_pal,"original_palette":s["palettes"]["original_16_bytes_hex"],"palette_editable":s["palettes"]["editable_indices"],"dynamic":s["palettes"]["dynamic"],"cells":s["nametable"]["editable_cells"],"panorama_expanded":s["id"]=="los_angeles","mmc3_supported":is_mmc3_stage_supported(s["id"]),"mmc3_active":mmc3_act,"mmc3_chr_base":chr_base})
+    groups=[]
+    for g in GROUPS.values():
+        pals=[]
+        for p in g["palette_records"]:
+            poff=16+int(p["prg_offset_hex"],16)
+            pals.append({**p,"current_hex":rom[poff:poff+16].hex()})
+        groups.append({"id":g["id"],"name":g["name"],"rect":g["rect_tiles"],"slots":len(g["safe_tiles"]),"editable_tiles":[t["tile_id"] for t in g["safe_tiles"]],"palettes":pals,"contexts":[{"id":c["id"],"oam":c["oam_shadow_active"]} for c in g["contexts"]]})
+    return jsonify(sha=SHA,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=chr_bank_count(rom),teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(rom),cursor_positions=MAP["cursor_positions"])
 def png_response(im):
     f=io.BytesIO();im.save(f,format="PNG");f.seek(0);return send_file(f,mimetype="image/png")
 def bank_image(rom,b,indices=False):
-    if not 0<=b<128:raise ValueError("Banque CHR hors limites")
+    total=chr_bank_count(rom)
+    if not 0<=b<total:raise ValueError("Banque CHR hors limites")
     im=Image.new("RGB",(64,64));gray=[(0,0,0),(85,85,85),(170,170,170),(255,255,255)]
     for t in range(64):
         off=HEADER["chr_file_offset"]+b*1024+t*16
@@ -165,12 +284,12 @@ def resource(kind,ident,variant):
     if kind=="chr":
         try:b=int(ident)
         except:raise ValueError("Banque CHR invalide")
+        rom=ACTIVE_ROM["rom"]
         if variant=="tiles":
-            if not 0<=b<128:raise ValueError("Banque CHR hors limites")
+            if not 0<=b<chr_bank_count(rom):raise ValueError("Banque CHR hors limites")
             a=HEADER["chr_file_offset"]+1024*b
-            rom=ACTIVE_ROM["rom"]
             return jsonify(tiles=[list(decode_tile(rom[a+i*16:a+(i+1)*16])) for i in range(64)])
-        return png_response(bank_image(ACTIVE_ROM["rom"],b))
+        return png_response(bank_image(rom,b))
     if kind=="stage":
         s=STAGES.get(ident)
         if s is None:raise ValueError("Terrain inconnu")
@@ -178,11 +297,15 @@ def resource(kind,ident,variant):
             return png_response(region_mask(s,placement="backdrop"))
         if variant in ("panorama-mask","panorama-mask-expanded","panorama-mask-stable","panorama-mask-expanded-stable","panorama-mask-fidelity"):
             return png_response(region_mask(s,"expanded" in variant or "fidelity" in variant,"stable" in variant,"fidelity" in variant))
+        if variant=="ref" and ACTIVE_ROM["sha"]!=SHA:
+            return png_response(stage_preview(ACTIVE_ROM["rom"],s))
         paths={"ref":s["reference_png"],"mask":s["editable_mask_png"],"sheet":s["chr_sheet_png"],"template":s["template_png"]}
     elif kind=="screen":
         g=GROUPS.get(ident)
         if g is None:raise ValueError("Écran inconnu")
         paths={"ref":g["reference_png"],"mask":g["mask_png"],"sheet":g["sheet_png"],"template":g["template_png"]}
+        if variant=="ref" and ACTIVE_ROM["sha"]!=SHA:
+            return png_response(screen_preview(ACTIVE_ROM["rom"],g["contexts"][0]))
         if variant.startswith("context-"):
             c=next((x for x in g["contexts"] if x["id"]==variant[8:]),None)
             if c is None:raise ValueError("Contexte inconnu")
@@ -234,6 +357,8 @@ def as_dict(obj,key):
     return d
 def build_project(project):
     if not isinstance(project,dict) or project.get("source_sha256")!=SHA:raise ValueError("Projet incompatible avec la ROM originale")
+    incremental = ACTIVE_ROM["sha"] != SHA
+    base_rom = ACTIVE_ROM["rom"] if incremental else ORIGINAL
     te=copy.deepcopy(TEAM);st=copy.deepcopy(STAGE);mp=copy.deepcopy(MAP)
     d=as_dict(project,"teams");a=as_dict(project,"affiliations")
     ids={t["id"]:t for t in te["teams"] if t["category"]!="circuit"}
@@ -249,7 +374,8 @@ def build_project(project):
         if not isinstance(v,dict):raise ValueError("Affiliation invalide")
         ai[id]["new_text"]=v.get("name",ai[id]["original_text"]);ai[id]["new_abbreviation"]=v.get("abbr",ai[id]["original_abbreviation"])
     work=ROOT/"build/web_editor_sessions";work.mkdir(exist_ok=True)
-    panoramas=[]; panorama_reports={}
+    panoramas=[]; panorama_reports={}; direct_mmc3_palettes=[]
+    from mmc3_stage_engine import is_mmc3_split_stage_in_rom, MMC3_STAGES
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         tmp=Path(tmp)
         for kind,config,key in [("stage",st,"stages"),("screen",mp,"screens")]:
@@ -263,9 +389,13 @@ def build_project(project):
                     s["name"]["new"]=v.get("name",s["name"]["original"])
                     if v.get("image_kind")=="panorama" and v.get("image"):
                         if v.get("mode","panorama")!="panorama":raise ValueError("Mode panorama requis")
-                        opts=v.get("panorama_options",{})
+                        opts=dict(v.get("panorama_options",{}))
                         if not isinstance(opts,dict):raise ValueError("Options panorama invalides")
+                        if incremental: opts["_allow_overwrite"]=True
                         panoramas.append((STAGES[id],image_from_data(v["image"]),opts))
+                        continue
+                    if incremental and is_mmc3_split_stage_in_rom(base_rom, id) and v.get("palette"):
+                        direct_mmc3_palettes.append((STAGES[id], v["palette"]))
                         continue
                     s["palettes"]["new_16_bytes_hex"]=v.get("palette",s["palettes"]["original_16_bytes_hex"])
                 else:
@@ -297,10 +427,58 @@ def build_project(project):
         tp=tmp/"teams.json";sp=tmp/"stages.json";mpath=tmp/"map.json"
         dump_json(tp,te);dump_json(sp,st);dump_json(mpath,mp)
         rom,rules=apply_teams(ORIGINAL,tp)
-        rom,r=apply_stages(ORIGINAL,rom,sp);rules+=r
+        if incremental:
+            # Start from ACTIVE_ROM so pre-existing modifications in the loaded ROM are preserved!
+            merged=bytearray(base_rom)
+            for r in rules: merged[r["start"]:r["end"]]=rom[r["start"]:r["end"]]
+            rom=bytes(merged)
+            # Apply stage/map/chr/prg edits delta-merged onto base_rom
+            s_rom,sr=apply_stages(ORIGINAL,ORIGINAL,sp)
+            merged=bytearray(rom)
+            for r in sr: merged[r["start"]:r["end"]]=s_rom[r["start"]:r["end"]]
+            rom=bytes(merged); rules=merge_rules(rules,sr)
+        else:
+            rom,r=apply_stages(ORIGINAL,rom,sp);rules+=r
+        for stage,pal_hex in direct_mmc3_palettes:
+            p_bytes=bytes(int(x,16)&63 for x in pal_hex)
+            if len(p_bytes)!=16:raise ValueError("Palette 16 couleurs requise")
+            merged=bytearray(rom)
+            poff=16+int(stage["palettes"]["prg_offset_hex"],16)
+            merged[poff:poff+16]=p_bytes
+            rules=merge_rules(rules,[{"start":poff,"end":poff+16,"category":"stage_palette","source_rule":stage["id"]+":mmc3_pal"}])
+            for extra in MMC3_STAGES.get(stage["id"],{}).get("extra_palette_offsets",[]):
+                if 16+extra!=poff:
+                    merged[16+extra:16+extra+16]=p_bytes
+                    rules=merge_rules(rules,[{"start":16+extra,"end":16+extra+16,"category":"stage_palette","source_rule":stage["id"]+":mmc3_pal_extra"}])
+            rom=bytes(merged)
         for stage,im,opts in panoramas:
-            rom,r,metrics,_=panorama(ORIGINAL,rom,stage,im,opts);rules+=r
+            rom,r,metrics,_=panorama(ORIGINAL,rom,stage,im,opts);rules=merge_rules(rules,r)
             panorama_reports[stage["id"]]=metrics
+        if incremental:
+            m_rom,mr=apply_map(ORIGINAL,ORIGINAL,mpath)
+            merged=bytearray(rom)
+            for r in mr: merged[r["start"]:r["end"]]=m_rom[r["start"]:r["end"]]
+            rom=bytes(merged); rules=merge_rules(rules,mr)
+            c_rom,cr=apply_chr(ORIGINAL,ORIGINAL,as_dict(project,"chr"),project.get("expert") is True)
+            merged=bytearray(rom)
+            for r in cr: merged[r["start"]:r["end"]]=c_rom[r["start"]:r["end"]]
+            rom=bytes(merged); rules=merge_rules(rules,cr)
+            p_rom,pr=apply_prg(ORIGINAL,ORIGINAL,as_dict(project,"prg"),project.get("expert") is True)
+            merged=bytearray(rom)
+            for r in pr: merged[r["start"]:r["end"]]=p_rom[r["start"]:r["end"]]
+            rom=bytes(merged); rules=merge_rules(rules,pr)
+            # Compute diff/IPS cleanly against the loaded base_rom (and full IPS against ORIGINAL)
+            changed=[i for i in range(max(len(base_rom),len(rom))) if (base_rom[i] if i<len(base_rom) else 0)!=(rom[i] if i<len(rom) else 0)]
+            if len(rom)>len(base_rom) and len(rom)-1 not in changed: changed.append(len(rom)-1)
+            ranges=[]
+            for i in changed:
+                if ranges and i==ranges[-1]["end"]+1:ranges[-1]["end"]=i
+                else:ranges.append({"start":i,"end":i})
+            report={"original_sha256":ACTIVE_ROM["sha"],"patched_sha256":sha256(rom),"total_bytes_changed":len(changed),"incremental_base":ACTIVE_ROM["name"],"code_logic_untouched_verified":False,"verification_scope":"Build incrémental sur la ROM chargée ("+ACTIVE_ROM["name"]+").","modified_ranges":[{"region":"chr" if r["start"]>=HEADER["chr_file_offset"] else ("prg" if r["start"]>=16 else "header"),"file_offset_start_hex":hex(r["start"]),"file_offset_end_hex":hex(r["end"]),"length_bytes":r["end"]-r["start"]+1,"category":"incremental_edit","source_rule":ACTIVE_ROM["name"]} for r in ranges]}
+            patch=ips(base_rom,rom,report)
+            if panorama_reports:report["panoramas"]=panorama_reports
+            if apply_ips(base_rom,patch)!=rom:raise RuntimeError("Échec vérification IPS")
+            return rom,patch,report
         rom,r=apply_map(ORIGINAL,rom,mpath);rules=merge_rules(rules,r)
         rom,r=apply_chr(ORIGINAL,rom,as_dict(project,"chr"),project.get("expert") is True);rules=merge_rules(rules,r)
         rom,r=apply_prg(ORIGINAL,rom,as_dict(project,"prg"),project.get("expert") is True);rules=merge_rules(rules,r)
@@ -408,37 +586,25 @@ def rom_load():
     ACTIVE_ROM["sha"]=sha256(data)
     return jsonify(name=ACTIVE_ROM["name"], sha=ACTIVE_ROM["sha"], is_original=ACTIVE_ROM["sha"]==SHA, expanded=len(data)!=len(ORIGINAL))
 
+@app.post("/api/rom/reset")
+def rom_reset():
+    ACTIVE_ROM["rom"]=bytes(ORIGINAL)
+    ACTIVE_ROM["name"]="original.nes"
+    ACTIVE_ROM["sha"]=SHA
+    return jsonify(name=ACTIVE_ROM["name"], sha=ACTIVE_ROM["sha"], is_original=True, size=len(ACTIVE_ROM["rom"]))
+
 @app.get("/api/rom/stage_values/<ident>")
 def rom_stage_values(ident):
+    from mmc3_stage_engine import is_mmc3_split_stage_in_rom,MMC3_STAGES
     s=STAGES.get(ident)
     if s is None: raise ValueError("Terrain inconnu")
     rom=ACTIVE_ROM["rom"]
     off=16+int(s["palettes"]["prg_offset_hex"],16)
     pal=[f"{b:02x}" for b in rom[off:off+16]]
-    # name: best-effort from known name occurrences
-    name=s["name"]["original"]
-    # try to read map_label or direct name bytes from ROM if present
-    try:
-        for o in s["name"].get("occurrences",[]):
-            if o.get("context")=="map_label":
-                # can't easily reverse glyph map; skip
-                pass
-            elif "prg_offset_hex" in o and "max_bytes" in o:
-                poff=16+int(o["prg_offset_hex"],16); n=o["max_bytes"]
-                raw=rom[poff:poff+n]
-                # decode simple A-Z space encoding used by names
-                chars=[]
-                ok=True
-                for b in raw:
-                    if b==63: chars.append(' ')
-                    elif 0<=b<=25: chars.append(chr(65+b))
-                    else: ok=False; break
-                if ok and chars:
-                    name=''.join(chars).rstrip()
-                    break
-    except Exception:
-        pass
-    return jsonify(id=ident, palette=pal, name=name, sha=ACTIVE_ROM["sha"], is_original=ACTIVE_ROM["sha"]==SHA)
+    name=decode_stage_name_from_rom(rom,s)
+    mmc3_act=is_mmc3_split_stage_in_rom(rom,ident)
+    chr_base=rom[16+0x16100+MMC3_STAGES[ident]["stage_idx"]] if mmc3_act else None
+    return jsonify(id=ident, palette=pal, name=name, mmc3_active=mmc3_act, chr_base=chr_base, sha=ACTIVE_ROM["sha"], is_original=ACTIVE_ROM["sha"]==SHA)
 
 @app.post("/api/rom/preview")
 def rom_preview_current():
@@ -482,20 +648,351 @@ def stage_emulator():
                 b=io.BytesIO();im.save(b,format="PNG");captures[name]="data:image/png;base64,"+base64.b64encode(b.getvalue()).decode()
             return jsonify(captures=captures,score=[int(status[1],16),int(status[2],16)],stage_fixture=stage["stage_indices"][0]<12,sha256=report["patched_sha256"])
     except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired) as e:return jsonify(error="Test FCEUX : "+str(e)),500
+def _decode_metasprite_poses(rom):
+    """Decode all clean, non-duplicate metasprite poses from PRG Bank 4 ($8048).
+    Returns (match_poses, victory_poses) where match_poses use character banks 64..100
+    and victory_poses (P23, P29, P30, P31) use victory bank 110+111."""
+    b4=rom[16+4*8192:16+6*8192]
+    def s8(v): return v-256 if v>=128 else v
+    pose_names={
+        0:"Debout (garde)",1:"Course 1",2:"Course 2",3:"Course 3",
+        4:"Saut / Smash 1",5:"Saut / Smash 2",6:"Saut / Smash 3",
+        7:"Réception 1",8:"Réception 2",9:"Passe 1",10:"Passe 2",
+        11:"Plongeon aérien",12:"Genou au sol",13:"Contre au filet",
+        16:"Service 1",17:"Service 2",18:"Service 3",19:"Manchette",
+        20:"Glissade",21:"Au sol",22:"Attente / Repos",23:"Victoire · Debout",
+        24:"Célébration match",25:"Roulade (saut)",26:"Roulade (groupé)",27:"Smash arrière",
+        29:"Victoire · Bras croisés",30:"Victoire · Poing levé",31:"Victoire · Saut",
+    }
+    victory_ids={23,29,30,31}
+    skip_dups={14,15,28}  # Exact pointer duplicates of 13 and 27
+    t0=0x8048-0x8000
+    match_poses=[]; victory_poses=[]
+    for idx in range(32):
+        if idx in skip_dups:continue
+        pt=b4[t0+idx*6]|(b4[t0+idx*6+1]<<8)
+        pa=b4[t0+idx*6+2]|(b4[t0+idx*6+3]<<8)
+        px=b4[t0+idx*6+4]|(b4[t0+idx*6+5]<<8)
+        if not (0x8000<=pt<0xC000 and 0x8000<=pa<0xC000 and 0x8000<=px<0xC000):break
+        cnt=b4[pt-0x8000]
+        if cnt==0 or cnt>32:break
+        sprites=[]
+        min_x=999; max_x=-999; min_y=999; max_y=-999
+        for k in range(cnt):
+            tid=b4[pt-0x8000+1+k]&0x7F
+            attr=b4[pa-0x8000+k]
+            dx=s8(b4[px-0x8000+2*k])
+            dy=s8(b4[px-0x8000+2*k+1])
+            sy=-dy
+            min_x=min(min_x,dx); max_x=max(max_x,dx+8)
+            min_y=min(min_y,sy); max_y=max(max_y,sy+8)
+            sprites.append({"tile":tid,"pal":attr&3,"hflip":bool(attr&0x40),"vflip":bool(attr&0x80),"dx":dx,"sy":sy})
+        pad=4
+        entry={
+            "id":idx,
+            "name":pose_names.get(idx,f"Pose {idx:02d}"),
+            "width":(max_x-min_x)+pad*2,
+            "height":(max_y-min_y)+pad*2,
+            "ox":pad-min_x,
+            "oy":pad-min_y,
+            "sprites":sprites,
+        }
+        if idx in victory_ids:victory_poses.append(entry)
+        else:match_poses.append(entry)
+    return match_poses,victory_poses
+
+@app.get("/api/sprites/metasprites")
+def sprites_metasprites():
+    """Decode real PRG Bank 4 ($8048) player metasprites and 2 KiB (16x8 tile) sprite sheets from ACTIVE_ROM."""
+    rom=ACTIVE_ROM["rom"]
+    match_poses,victory_poses=_decode_metasprite_poses(rom)
+    characters=[
+        {"id":"p1","name":"Joueur 1 (George / Billy)","bank":64,"pose_set":"match","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
+        {"id":"p2","name":"Joueur 2 (Murphy / Jimmy)","bank":80,"pose_set":"match","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
+        {"id":"opp1","name":"Équipe B (Al / John)","bank":82,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"opp2","name":"Équipe C (Ed / Michael)","bank":84,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"opp3","name":"Adversaires 1 (Circuit USA)","bank":86,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"opp4","name":"Adversaires 2 (Circuit USA)","bank":88,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"opp5","name":"Adversaires 3 (Coupe monde)","bank":90,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"opp6","name":"Adversaires 4 (US Navy / USSR)","bank":100,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"victory","name":"Victoire / Célébrations","bank":110,"pose_set":"victory","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
+    ]
+    sheets=[
+        {"id":"ref1","name":"Arbitre / POINT Girl (visage & mains)","bank":104,"pal":["0F","06","25","35"]},
+        {"id":"ref2","name":"Arbitre / POINT Girl (bas & police)","bank":106,"pal":["0F","06","25","35"]},
+        {"id":"ball","name":"Ballon, KABOOOM!!, ZAP! & HUD","bank":108,"pal":["0F","03","37","26"]},
+        {"id":"victory","name":"Célébrations & Victoire","bank":110,"pal":["0F","06","27","35"]},
+        {"id":"intro","name":"Intro, Rollers & Police Menu","bank":112,"pal":["0F","06","27","35"]},
+    ]
+    return jsonify(poses=match_poses,victory_poses=victory_poses,characters=characters,sheets=sheets,palette=PALETTE,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"])
+
+@app.post("/api/sprites/propagate")
+def sprites_propagate():
+    """Generate all animations of a character automatically from a single edited pose.
+    Transfers edited head design (hat/hair/face), torso outfit/jersey/stripes,
+    shorts styling (pal 0), and limb/shoe styling onto all other poses of the 2 KiB bank pair."""
+    import numpy as np
+    from collections import Counter
+    obj=request.get_json() or {}
+    bank=int(obj.get("bank",64))
+    src_pose_id=int(obj.get("source_pose_id",0))
+    pose_set=obj.get("pose_set","match")
+    cur_tiles_in=obj.get("tiles")
+    rom=ACTIVE_ROM["rom"]
+    if bank%2!=0 or not 0<=bank<chr_bank_count(rom)-1:raise ValueError("Paire 2 Ko invalide")
+    if not isinstance(cur_tiles_in,list) or len(cur_tiles_in)!=128:raise ValueError("128 tuiles requises")
+
+    a=HEADER["chr_file_offset"]+bank*1024
+    orig_tiles=[list(decode_tile(rom[a+i*16:a+(i+1)*16])) for i in range(128)]
+    cur_tiles=[list(map(lambda x:int(x)&3,t)) for t in cur_tiles_in]
+
+    match_poses,victory_poses=_decode_metasprite_poses(rom)
+    poses=victory_poses if pose_set=="victory" else match_poses
+    src_pose=next((p for p in poses if p["id"]==src_pose_id),None)
+    if src_pose is None:raise ValueError("Pose source introuvable")
+
+    def render_grids(pose, tiles):
+        w,h=pose["width"],pose["height"]
+        val=np.zeros((h,w),dtype=np.uint8)
+        pal=np.full((h,w),-1,dtype=np.int16)
+        tid_g=np.full((h,w),-1,dtype=np.int16)
+        tx_g=np.zeros((h,w),dtype=np.uint8)
+        ty_g=np.zeros((h,w),dtype=np.uint8)
+        for sp in reversed(pose["sprites"]):
+            pix=tiles[sp["tile"]]
+            sx,sy=pose["ox"]+sp["dx"],pose["oy"]+sp["sy"]
+            for py in range(8):
+                for px in range(8):
+                    tx=7-px if sp["hflip"] else px
+                    ty=7-py if sp["vflip"] else py
+                    v=pix[ty*8+tx]&3
+                    xx,yy=sx+px,sy+py
+                    if 0<=xx<w and 0<=yy<h:
+                        if v!=0 or tid_g[yy,xx]<0:
+                            val[yy,xx]=v
+                            pal[yy,xx]=sp["pal"]&3
+                            tid_g[yy,xx]=sp["tile"]
+                            tx_g[yy,xx]=tx
+                            ty_g[yy,xx]=ty
+        return val,pal,tid_g,tx_g,ty_g
+
+    orig_v,orig_p,_,_,_=render_grids(src_pose,orig_tiles)
+    edit_v,edit_p,_,_,_=render_grids(src_pose,cur_tiles)
+    if np.array_equal(orig_v,edit_v):
+        raise ValueError("Modifie d'abord cette pose avant de générer les autres animations.")
+
+    # Measure source body bounding box
+    nz_y,nz_x=np.where(orig_v>0)
+    y0,y1=int(nz_y.min()),int(nz_y.max())
+    H_body=max(1,y1-y0)
+    head_y_end=y0+max(10,int(round(H_body*0.28)))
+    torso_y_end=y0+int(round(H_body*0.56))
+
+    # 1. Extract edited HEAD patch & check whether head changed
+    hy_mask=(orig_v>0)
+    head_nz_y,head_nz_x=np.where((np.arange(orig_v.shape[0])[:,None]<=head_y_end)&(orig_v>0))
+    head_cx=int(round(head_nz_x.mean())) if len(head_nz_x) else orig_v.shape[1]//2
+    head_top=int(head_nz_y.min()) if len(head_nz_y) else y0
+    # Include any pixels painted slightly above original head (e.g. hat/helmet!)
+    hy0=max(0,head_top-4); hy1=min(orig_v.shape[0],head_y_end+2)
+    hx0=max(0,head_cx-9); hx1=min(orig_v.shape[1],head_cx+10)
+    head_orig_patch=orig_v[hy0:hy1,hx0:hx1]
+    head_edit_patch=edit_v[hy0:hy1,hx0:hx1]
+    head_changed=int((head_orig_patch!=head_edit_patch).sum())
+
+    # 2. Learn anatomical color/band transfer maps from source pose:
+    #    - torso (pal==1, 28%..56% height) in 6 vertical bands
+    #    - shorts (pal==0) in 3 vertical bands
+    #    - legs/feet (pal==1, 56%..100% height) in 6 vertical bands
+    #    - head color fallback (pal==1, 0%..28% height) in 4 vertical bands
+    def learn_band_map(mask, y_start, y_end, n_bins):
+        votes={}
+        global_votes={}
+        ys,xs=np.where(mask & (orig_v>0))
+        span=max(1,y_end-y_start)
+        for y,x in zip(ys,xs):
+            ov=int(orig_v[y,x]); ev=int(edit_v[y,x])
+            b=min(n_bins-1,max(0,int((y-y_start)*n_bins/span)))
+            votes.setdefault((b,ov),Counter())[ev]+=1
+            global_votes.setdefault(ov,Counter())[ev]+=1
+        bmap={}
+        for (b,ov),cnt in votes.items():
+            best,c_best=cnt.most_common(1)[0]
+            # Require majority agreement to remap color in that vertical band
+            if c_best/sum(cnt.values())>=0.45:
+                bmap[(b,ov)]=best
+        gmap={}
+        for ov,cnt in global_votes.items():
+            best,c_best=cnt.most_common(1)[0]
+            if c_best/sum(cnt.values())>=0.55:
+                gmap[ov]=best
+        return bmap,gmap
+
+    yy_grid=np.arange(orig_v.shape[0])[:,None]
+    torso_mask=(orig_p==1)&(yy_grid>head_y_end)&(yy_grid<=torso_y_end)
+    legs_mask=(orig_p==1)&(yy_grid>torso_y_end)
+    shorts_mask=(orig_p==0)
+    head_mask=(orig_p==1)&(yy_grid<=head_y_end)
+
+    torso_bmap,torso_gmap=learn_band_map(torso_mask,head_y_end,torso_y_end,6)
+    legs_bmap,legs_gmap=learn_band_map(legs_mask,torso_y_end,y1,6)
+    sh_ys=np.where(shorts_mask&(orig_v>0))[0]
+    sh_y0,sh_y1=(int(sh_ys.min()),int(sh_ys.max())) if len(sh_ys) else (torso_y_end,torso_y_end+8)
+    shorts_bmap,shorts_gmap=learn_band_map(shorts_mask,sh_y0,sh_y1,3)
+    head_bmap,head_gmap=learn_band_map(head_mask,y0,head_y_end,4)
+
+    # Protect source pose tiles so user's exact pose never drifts!
+    src_tile_ids={sp["tile"] for sp in src_pose["sprites"]}
+    out_tiles=[list(t) for t in cur_tiles]
+    # Track per-tile pixel votes across all target poses (so shared tiles get consistent consensus)
+    tile_votes={}
+
+    def vote_px(tid,tx,ty,val):
+        if tid in src_tile_ids or tid<0:return
+        tile_votes.setdefault((tid,ty*8+tx),Counter())[val]+=1
+
+    poses_updated=0
+    for pose in poses:
+        if pose["id"]==src_pose_id:continue
+        pv,pp,ptid,ptx,pty=render_grids(pose,orig_tiles)
+        pnz_y,pnz_x=np.where(pv>0)
+        if not len(pnz_y):continue
+        py0,py1=int(pnz_y.min()),int(pnz_y.max())
+        px0,px1=int(pnz_x.min()),int(pnz_x.max())
+        pH=max(1,py1-py0); pW=max(1,px1-px0)
+        is_horizontal=(pW>pH*1.35)  # Diving/sliding poses (P11, P21)
+
+        p_head_end=py0+max(10,int(round(pH*0.28)))
+        p_torso_end=py0+int(round(pH*0.56))
+        p_sh_ys=np.where((pp==0)&(pv>0))[0]
+        p_sh_y0,p_sh_y1=(int(p_sh_ys.min()),int(p_sh_ys.max())) if len(p_sh_ys) else (p_torso_end,p_torso_end+8)
+
+        changed_here=False
+        # A. Anatomical band color/outfit transfer (torso, shorts, legs/shoes, head fallback)
+        for y,x in zip(pnz_y,pnz_x):
+            tid=int(ptid[y,x])
+            if tid in src_tile_ids or tid<0:continue
+            ov=int(pv[y,x]); pl=int(pp[y,x])
+            nv=ov
+            if pl==0:
+                b=min(2,max(0,int((y-p_sh_y0)*3/max(1,p_sh_y1-p_sh_y0))))
+                nv=shorts_bmap.get((b,ov),shorts_gmap.get(ov,ov))
+            elif is_horizontal:
+                # For horizontal dives, use global torso/leg/head remap by horizontal distance from shorts!
+                sh_xs=np.where((pp==0)&(pv>0))[1]
+                sh_cx=float(sh_xs.mean()) if len(sh_xs) else (px0+px1)/2.0
+                if abs(x-sh_cx)<pW*0.28:
+                    nv=torso_gmap.get(ov,ov)
+                elif x<sh_cx:
+                    nv=head_gmap.get(ov,torso_gmap.get(ov,ov))
+                else:
+                    nv=legs_gmap.get(ov,ov)
+            else:
+                if y<=p_head_end:
+                    b=min(3,max(0,int((y-py0)*4/max(1,p_head_end-py0))))
+                    nv=head_bmap.get((b,ov),head_gmap.get(ov,ov))
+                elif y<=p_torso_end:
+                    b=min(5,max(0,int((y-p_head_end)*6/max(1,p_torso_end-p_head_end))))
+                    nv=torso_bmap.get((b,ov),torso_gmap.get(ov,ov))
+                else:
+                    b=min(5,max(0,int((y-p_torso_end)*6/max(1,py1-p_torso_end))))
+                    nv=legs_bmap.get((b,ov),legs_gmap.get(ov,ov))
+            if nv!=ov:
+                vote_px(tid,int(ptx[y,x]),int(pty[y,x]),nv)
+                changed_here=True
+
+        # B. Direct HEAD bitmap transfer for upright poses when user drew custom headgear/face/hair!
+        if head_changed>=4 and not is_horizontal and pose["id"] not in (25,26):
+            p_hnz_y,p_hnz_x=np.where((np.arange(pv.shape[0])[:,None]<=p_head_end)&(pv>0))
+            if len(p_hnz_x)>=12:
+                p_hcx=int(round(p_hnz_x.mean()))
+                p_htop=int(p_hnz_y.min())
+                ph,pw=head_edit_patch.shape
+                dy_off=(p_htop-(head_top-hy0))
+                dx_off=(p_hcx-(head_cx-hx0))
+                # Check whether target head tiles are predominantly hflipped vs source
+                head_tids=[sp for sp in pose["sprites"] if pose["oy"]+sp["sy"]<=p_head_end]
+                flip_head=bool(head_tids and sum(1 for sp in head_tids if sp["hflip"])>len(head_tids)/2)
+                for ry in range(ph):
+                    for rx in range(pw):
+                        sx_r=pw-1-rx if flip_head else rx
+                        ov_s=int(head_orig_patch[ry,sx_r])
+                        ev_s=int(head_edit_patch[ry,sx_r])
+                        if ov_s==ev_s:continue
+                        ty_p=dy_off+ry; tx_p=dx_off+rx
+                        if 0<=ty_p<pv.shape[0] and 0<=tx_p<pv.shape[1]:
+                            tid=int(ptid[ty_p,tx_p])
+                            if tid>=0 and tid not in src_tile_ids and pp[ty_p,tx_p]==1:
+                                # Apply changed head pixel (including added hat/hair pixels onto existing head tiles!)
+                                vote_px(tid,int(ptx[ty_p,tx_p]),int(pty[ty_p,tx_p]),ev_s)
+                                changed_here=True
+        if changed_here:poses_updated+=1
+
+    updated_tiles=0
+    touched_tids=set()
+    for (tid,pix_idx),cnt in tile_votes.items():
+        nv=cnt.most_common(1)[0][0]
+        if out_tiles[tid][pix_idx]!=nv:
+            out_tiles[tid][pix_idx]=nv
+            touched_tids.add(tid)
+    updated_tiles=len(touched_tids)
+    return jsonify(bank=bank,tiles=out_tiles,updated_tiles=updated_tiles,poses_updated=poses_updated,head_transferred=head_changed>=4)
+
+@app.get("/api/sprite/pair/<int:bank>/tiles")
+def sprite_pair_tiles(bank):
+    rom=ACTIVE_ROM["rom"]
+    if bank%2!=0 or not 0<=bank<chr_bank_count(rom)-1:raise ValueError("Paire 2 Ko invalide")
+    a=HEADER["chr_file_offset"]+bank*1024
+    return jsonify(bank=bank,tiles=[list(decode_tile(rom[a+i*16:a+(i+1)*16])) for i in range(128)])
+
+@app.get("/api/sprite/pair/<int:bank>/png")
+def sprite_pair_png(bank):
+    rom=ACTIVE_ROM["rom"]
+    if bank%2!=0 or not 0<=bank<chr_bank_count(rom)-1:raise ValueError("Paire 2 Ko invalide")
+    pal=request.args.get("pal","0F,06,27,35").split(",")
+    if len(pal)!=4:raise ValueError("Palette 4 couleurs requise")
+    p=[int(x,16)&63 for x in pal]
+    im=Image.new("RGB",(128,64))
+    off=HEADER["chr_file_offset"]+bank*1024
+    rgb=colors()
+    for t in range(128):
+        tile=Image.new("RGB",(8,8))
+        tile.putdata([rgb[p[k]&63] for k in decode_tile(rom[off+t*16:off+t*16+16])])
+        im.paste(tile,((t%16)*8,(t//16)*8))
+    return png_response(im)
+
 @app.get("/api/sprites/catalog")
 def sprites_catalog():
-    usage=bank_usage()
+    rom=ACTIVE_ROM["rom"]
+    total=chr_bank_count(rom)
+    usage=bank_usage(rom)
     banks=[]
-    chr_data=ORIGINAL[HEADER["chr_file_offset"]:HEADER["chr_file_offset"]+HEADER["chr_size_bytes"]]
-    for b in range(128):
+    chr_data=rom[HEADER["chr_file_offset"]:]
+    for b in range(total):
         labels=usage.get(str(b),[])
-        role="empty" if not any(chr_data[b*1024:(b+1)*1024]) else ("sprite" if any("/ sprites" in x for x in labels) else ("shared" if any("/ fond" in x for x in labels) and any("/ sprites" in x for x in labels) else ("background" if any("/ fond" in x for x in labels) or any("écran" in x for x in labels) else "other")))
+        empty=not any(chr_data[b*1024:(b+1)*1024])
+        is_spr=any("/ sprites" in x or "SPR" in x for x in labels)
+        is_bg=any("/ fond" in x or "écran" in x or "/ BG" in x for x in labels)
+        if empty:role="empty"
+        elif b>=128:role="background"
+        elif is_spr and is_bg:role="shared"
+        elif is_spr:role="sprite"
+        elif is_bg:role="background"
+        else:role="other"
         banks.append({"bank":b,"role":role,"labels":labels})
-    return jsonify(banks=banks,palette=PALETTE)
+    presets=[
+        {"id":"p1","name":"Joueur 1 (match)","colors":["0F","06","14","35"]},
+        {"id":"p2","name":"Joueur 2 (match)","colors":["0F","06","27","35"]},
+        {"id":"opp","name":"Adversaires (match)","colors":["0F","03","12","37"]},
+        {"id":"ball","name":"Ballon & HUD","colors":["0F","03","37","26"]},
+        {"id":"gray","name":"Niveaux de gris","colors":["0F","00","10","30"]},
+    ]
+    return jsonify(banks=banks,palette=PALETTE,presets=presets,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=total)
 
 @app.get("/api/sprite/preview/<int:bank>")
 def sprite_preview(bank):
-    if not 0<=bank<128:raise ValueError("Banque CHR hors limites")
+    rom=ACTIVE_ROM["rom"]
+    if not 0<=bank<chr_bank_count(rom):raise ValueError("Banque CHR hors limites")
     pal=request.args.get("pal","0F,30,16,0F").split(",")
     if len(pal)!=4:raise ValueError("Palette 4 couleurs requise")
     p=[int(x,16)&63 for x in pal]
@@ -504,9 +1001,53 @@ def sprite_preview(bank):
     rgb=colors()
     for t in range(64):
         tile=Image.new("RGB",(8,8))
-        tile.putdata([rgb[p[k]&63] for k in decode_tile(ORIGINAL[off+t*16:off+t*16+16])])
+        tile.putdata([rgb[p[k]&63] for k in decode_tile(rom[off+t*16:off+t*16+16])])
         im.paste(tile,(t%8*8,t//8*8))
     return png_response(im)
+
+@app.get("/api/music/tracks")
+def music_tracks():
+    from nes_audio import list_tracks
+    tracks=list_tracks(ACTIVE_ROM["rom"], ORIGINAL)
+    return jsonify(tracks=tracks,rom_name=ACTIVE_ROM["name"],rom_sha=ACTIVE_ROM["sha"],is_original=ACTIVE_ROM["sha"]==SHA)
+
+@app.route("/api/music/play/<int:track_id>", methods=["GET","POST"])
+def music_play(track_id):
+    from nes_audio import render_track_wav
+    rom=bytearray(ACTIVE_ROM["rom"])
+    if request.method=="POST":
+        obj=request.get_json() or {}
+        prg_edits=obj.get("prg") or {}
+        if isinstance(prg_edits,dict):
+            for k,v in prg_edits.items():
+                if not isinstance(k,str) or not isinstance(v,str):continue
+                raw=bytes.fromhex(v)
+                if k.startswith("bank:"):
+                    b=int(k.split(":",1)[1])
+                    if 0<=b<16 and len(raw)==8192: rom[16+b*8192:16+(b+1)*8192]=raw
+                elif k.startswith("offset:"):
+                    off=int(k.split(":",1)[1],16)
+                    if 0<=off and off+len(raw)<=131072: rom[16+off:16+off+len(raw)]=raw
+    wav_bytes=render_track_wav(bytes(rom), track_id, max_seconds=16.0)
+    return send_file(io.BytesIO(wav_bytes), mimetype="audio/wav")
+
+@app.post("/api/music/convert")
+def music_convert():
+    from nes_audio import convert_audio_to_nes_track
+    obj=request.get_json() or {}
+    track_id=int(obj.get("track_id",2))
+    filename=str(obj.get("filename") or "audio.wav")[:120]
+    b64=obj.get("audio")
+    if not isinstance(b64,str) or not b64:raise ValueError("Fichier audio manquant")
+    if "," in b64 and b64.startswith("data:"):b64=b64.split(",",1)[1]
+    audio_bytes=base64.b64decode(b64, validate=False)
+    if len(audio_bytes)>20*1024*1024:raise ValueError("Fichier audio trop volumineux (20 Mio max)")
+    bpm_in=obj.get("bpm")
+    bpm=int(bpm_in) if bpm_in not in (None,"",0) else None
+    res=convert_audio_to_nes_track(ACTIVE_ROM["rom"], track_id, audio_bytes, filename, bpm_override=bpm)
+    wav_b64="data:audio/wav;base64,"+base64.b64encode(res.pop("preview_wav")).decode()
+    res["wav_url"]=wav_b64
+    return jsonify(**res)
 
 @app.get("/api/music/catalog")
 def music_catalog():
@@ -528,33 +1069,61 @@ def music_catalog():
         14:"Banque fixe basse $C000-$DFFF",
         15:"Banque fixe haute $E000-$FFFF (vecteurs/NMI/IRQ)",
     }
-    prg=ORIGINAL[16:16+HEADER["prg_size_bytes"]]
+    rom=ACTIVE_ROM["rom"]
+    prg=rom[16:16+HEADER["prg_size_bytes"]]
     banks=[]
     for b in range(16):
         chunk=prg[b*8192:(b+1)*8192]
         nz=sum(1 for x in chunk if x!=0)
-        banks.append({"bank":b,"role":roles.get(b,""),"size":8192,"used_bytes":nz,"audio":b in (0,1),"editable_expert":True})
-    return jsonify(banks=banks,sha=SHA)
+        banks.append({"bank":b,"role":roles.get(b,""),"size":8192,"used_bytes":nz,"audio":b in (0,1),"editable_expert":True,"modified_vs_original":chunk!=ORIGINAL[16+b*8192:16+(b+1)*8192]})
+    return jsonify(banks=banks,sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA)
 
 @app.get("/api/prg/bank/<int:bank>")
 def prg_bank_export(bank):
     n=HEADER["prg_size_bytes"]//8192
     if not 0<=bank<n:raise ValueError("Banque PRG hors limites")
-    data=ORIGINAL[16+bank*8192:16+(bank+1)*8192]
-    return jsonify(bank=bank,size=len(data),hex=data.hex())
+    data=ACTIVE_ROM["rom"][16+bank*8192:16+(bank+1)*8192]
+    return jsonify(bank=bank,size=len(data),hex=data.hex(),rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"])
 
 @app.get("/api/decor/decompose/<stage_id>")
 def decor_decompose(stage_id):
+    from mmc3_stage_engine import is_mmc3_split_stage_in_rom,MMC3_STAGES,STAGE_RLE_BANK_ADDR
     s=STAGES.get(stage_id)
     if s is None:raise ValueError("Terrain inconnu")
-    nt=bytearray(2048);root=True
+    rom=ACTIVE_ROM["rom"]
+    prg=rom[16:16+131072]
+    pal_off=16+int(s["palettes"]["prg_offset_hex"],16)
+    real_pal=[f"{b:02x}" for b in rom[pal_off:pal_off+16]]
+    real_name=decode_stage_name_from_rom(rom,s)
+    nt=bytearray(2048); streams=[]
+    mmc3_act=is_mmc3_split_stage_in_rom(rom,stage_id)
+    if mmc3_act:
+        meta=MMC3_STAGES[stage_id]; desc_off=meta["desc_offsets"][0]; st_idx=meta["stage_idx"]
+        rle_bank=prg[0x1C000+(STAGE_RLE_BANK_ADDR-0xC000)+st_idx] or 3
+        chr_base=prg[0x16100+st_idx]
+        banks=list(prg[desc_off:desc_off+4])
+        pos=desc_off+5
+        while prg[pos]!=0xFF:
+            ppu=prg[pos]|(prg[pos+1]<<8); cpu=prg[pos+2]|(prg[pos+3]<<8)
+            bk=[2,rle_bank,14,15] if cpu>=0xA000 else [2,3,14,15]
+            plain,_=decode_stream(prg,cpu,bk,ppu)
+            nt[ppu-0x2000:ppu-0x2000+len(plain)]=plain
+            streams.append({"ppu_offset_hex":hex(ppu),"cpu_pointer_hex":hex(cpu),"prg_bank":rle_bank if cpu>=0xA000 else 2,"exclusive":True,"length":len(plain)})
+            pos+=4
+        return jsonify(stage=s["id"],name=real_name,rom_name=ACTIVE_ROM["name"],rom_sha=ACTIVE_ROM["sha"],mmc3_4band=True,banks=banks,mmc3_private_banks=list(range(chr_base,chr_base+8)),palette=real_pal,editable_indices=list(range(16)),editable_cells=s["nametable"]["editable_cells"],nametable_hex=bytes(nt).hex(),streams=streams)
+    root=True
     for c in s["nametable"]["streams"]:
         if root:
             dst=int(c["ppu_offset_hex"],16)
-            plain,_=decode_stream(ORIGINAL[16:131088],int(c["cpu_pointer_hex"],16),[2,3,14,15],dst)
+            plain,_=decode_stream(prg,int(c["cpu_pointer_hex"],16),[2,3,14,15],dst)
             nt[dst-0x2000:dst-0x2000+len(plain)]=plain
         root=bytes.fromhex(c["chain_hex"])[2]==0
-    return jsonify(stage=s["id"],name=s["name"]["original"],banks=s["chr_banks"]["background_1k_banks"],palette=s["palettes"]["original_16_bytes_hex"],editable_indices=s["palettes"]["editable_indices"],editable_cells=s["nametable"]["editable_cells"],nametable_hex=bytes(nt).hex(),streams=[{"ppu_offset_hex":c["ppu_offset_hex"],"prg_offset_hex":c["prg_offset_hex"],"cpu_pointer_hex":c["cpu_pointer_hex"],"exclusive":c["exclusive"],"length":len(bytes.fromhex(c["decoded_hex"]))} for c in s["nametable"]["streams"]])
+    banks=list(s["chr_banks"]["background_1k_banks"])
+    if s["id"]=="los_angeles":
+        from panorama_fit import LA_AUDIT
+        off=16+LA_AUDIT["table_prg_offset"]; v=list(rom[off:off+2])
+        if v==LA_AUDIT["new_banks"]:banks[2:]=v
+    return jsonify(stage=s["id"],name=real_name,rom_name=ACTIVE_ROM["name"],rom_sha=ACTIVE_ROM["sha"],mmc3_4band=False,banks=banks,palette=real_pal,editable_indices=s["palettes"]["editable_indices"],editable_cells=s["nametable"]["editable_cells"],nametable_hex=bytes(nt).hex(),streams=[{"ppu_offset_hex":c["ppu_offset_hex"],"prg_offset_hex":c["prg_offset_hex"],"cpu_pointer_hex":c["cpu_pointer_hex"],"exclusive":c["exclusive"],"length":len(bytes.fromhex(c["decoded_hex"]))} for c in s["nametable"]["streams"]])
 
 if __name__=="__main__":
     port=int(os.getenv("SPIKE_WEB_PORT","8766"))

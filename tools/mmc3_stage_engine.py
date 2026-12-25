@@ -70,6 +70,7 @@ MMC3_STAGES = {
     'hawaii': {
         'slot': 5,
         'stage_idx': 5,
+        'desc_indices': [5, 6, 7],
         'desc_offsets': [0x416F, 0x418D, 0x41AB],
         'restore_prg_offset': 0x1535A,
         'attr_restore_prg_offset': 0x155BE,
@@ -77,6 +78,7 @@ MMC3_STAGES = {
     'us_navy': {
         'slot': 6,
         'stage_idx': 8,
+        'desc_indices': [8],
         'desc_offsets': [0x41C9],
         'restore_prg_offset': 0x153D2,
         'attr_restore_prg_offset': 0x155CA,
@@ -84,6 +86,7 @@ MMC3_STAGES = {
     'ussr': {
         'slot': 7,
         'stage_idx': 9,
+        'desc_indices': [9],
         'desc_offsets': [0x41E7],
         'restore_prg_offset': 0x1544A,
         'attr_restore_prg_offset': 0x155D6,
@@ -266,7 +269,7 @@ def render_mmc3_stage(rom: bytes, stage: dict, chr_offset: int) -> Image.Image:
     prg = rom[16 : 16 + 131072]
     meta = MMC3_STAGES[stage['id']]
     desc_off = meta['desc_offsets'][0]
-    st_idx = stage['stage_indices'][0]
+    st_idx = meta['stage_idx']
     rle_bank = prg[0x1C000 + (STAGE_RLE_BANK_ADDR - 0xC000) + st_idx] or 3
     chr_base = prg[0x16100 + st_idx]
 
@@ -309,14 +312,27 @@ def align_and_resample(im: Image.Image, reference: Image.Image, trim: bool = Tru
     H, W, _ = arr.shape
     l, t, r, b = 0, 0, W, H
     if trim:
-        dark = arr.max(axis=2) < 28
-        while t < H * 0.04 and b - t > 2 and dark[t, :].mean() > 0.90:
+        # First strip wide pure-black pillarboxes/letterboxes (e.g. phone/widescreen captures, up to 45%)
+        pure_black = arr.max(axis=2) < 18
+        while t < H * 0.45 and b - t > 64 and pure_black[t, :].mean() > 0.985:
             t += 1
-        while H - b < H * 0.04 and b - t > 2 and dark[b - 1, :].mean() > 0.90:
+        while H - b < H * 0.45 and b - t > 64 and pure_black[b - 1, :].mean() > 0.985:
             b -= 1
-        while l < W * 0.04 and r - l > 2 and dark[t:b, l].mean() > 0.90:
+        while l < W * 0.45 and r - l > 64 and pure_black[t:b, l].mean() > 0.985:
             l += 1
-        while W - r < W * 0.04 and r - l > 2 and dark[t:b, r - 1].mean() > 0.90:
+        while W - r < W * 0.45 and r - l > 64 and pure_black[t:b, r - 1].mean() > 0.985:
+            r -= 1
+        # Then gently trim remaining thin dark framing (up to 4% of remaining content)
+        cw0, ch0 = r - l, b - t
+        dark = arr.max(axis=2) < 28
+        t0, b0, l0, r0 = t, b, l, r
+        while t - t0 < ch0 * 0.04 and b - t > 2 and dark[t, l:r].mean() > 0.90:
+            t += 1
+        while b0 - b < ch0 * 0.04 and b - t > 2 and dark[b - 1, l:r].mean() > 0.90:
+            b -= 1
+        while l - l0 < cw0 * 0.04 and r - l > 2 and dark[t:b, l].mean() > 0.90:
+            l += 1
+        while r0 - r < cw0 * 0.04 and r - l > 2 and dark[t:b, r - 1].mean() > 0.90:
             r -= 1
         ref_court = np.asarray(reference.crop((0, 0, 392, 240)), dtype=np.float32)[120:220]
         work = im.crop((l, t, r, b))
@@ -450,10 +466,16 @@ def _chroma_dist(patch_rgb: np.ndarray, pal_rgb: np.ndarray, chroma_w: float = 1
 
 def _sample_scoreboard_colors(target: np.ndarray) -> tuple[int, int]:
     """Hue-accurate sampling of scoreboard casing (p[13]) and inner frame (p[15])."""
-    v_casing = np.median(np.concatenate([
-        target[75:100, 166:186].reshape(-1, 3),
-        target[75:100, 211:231].reshape(-1, 3),
-    ]), axis=0)
+    # Sample solid casing regions (top bar, below bezel, bottom margins) avoiding white/blue logos!
+    casing_samples = np.concatenate([
+        target[17:23, 164:232].reshape(-1, 3),
+        target[65:73, 166:186].reshape(-1, 3),
+        target[101:109, 166:186].reshape(-1, 3),
+        target[101:109, 211:231].reshape(-1, 3),
+    ])
+    # Exclude near-white and near-black border pixels so logos/outlines never skew the casing hue
+    sat_casing = casing_samples[(casing_samples.mean(axis=1) > 35) & (casing_samples.mean(axis=1) < 215)]
+    v_casing = np.median(sat_casing if len(sat_casing) >= 24 else casing_samples, axis=0)
     cands_casing = [i for i in range(64) if i % 16 not in (0, 13, 14, 15) and 35 < RGB[i].mean() < 205]
 
     def casing_loss(idx):
@@ -461,10 +483,10 @@ def _sample_scoreboard_colors(target: np.ndarray) -> tuple[int, int]:
         d = float(((c - v_casing) ** 2).sum())
         cv = v_casing - v_casing.mean()
         cc = c - c.mean()
-        # Hue-weighted match prevents pure red from collapsing to purple-crimson 0x05
-        d += 1.6 * float(((cv - cc) ** 2).sum())
-        if v_casing[0] > 140 and v_casing[1] < 45 and v_casing[2] < 35 and c[2] > 10:
-            d += 2500.0
+        # Hue-weighted match prevents pure red from collapsing to purple-crimson 0x05/0x04
+        d += 1.8 * float(((cv - cc) ** 2).sum())
+        if v_casing[0] > 130 and v_casing[1] < 50 and v_casing[2] < 50 and c[2] > 18:
+            d += 3500.0
         return d
 
     p13 = min(cands_casing, key=casing_loss)
@@ -479,8 +501,21 @@ def _sample_scoreboard_colors(target: np.ndarray) -> tuple[int, int]:
     else:
         v_frame = np.median(target[27:62, 166:178].reshape(-1, 3), axis=0)
     cands_frame = [i for i in range(64) if i % 16 not in (13, 14, 15) and 65 <= RGB[i].mean() <= 220]
-    p15 = min(cands_frame, key=lambda i: float(((RGB[i] - v_frame) ** 2).sum()))
+    def frame_loss(idx):
+        c = RGB[idx]
+        cv = v_frame - v_frame.mean()
+        cc = c - c.mean()
+        return float(((c - v_frame) ** 2).sum()) + 1.4 * float(((cv - cc) ** 2).sum())
+    p15 = min(cands_frame, key=frame_loss)
     return p13, p15
+
+
+def _sample_court_colors(target: np.ndarray, p_default: list[int]) -> tuple[int, int, int]:
+    """Match Palette 1 court lines/sand/shading (p[5..7]) to the source image court."""
+    sand = np.median(target[145:195, 100:180].reshape(-1, 3), axis=0)
+    if sand[0] > 210 and sand[1] > 175 and sand[2] > 135:
+        return 0x30, 0x37, 0x27
+    return p_default[5], p_default[6], p_default[7]
 
 
 def _smart_palette_seeds(target: np.ndarray, p_base: list[int]) -> list[list[int]]:
@@ -513,6 +548,20 @@ def _smart_palette_seeds(target: np.ndarray, p_base: list[int]) -> list[list[int
             v = list(p_base)
             v[1], v[2], v[3], v[10], v[11] = sky, dgrn, lgrn, sky, brk
             seeds.append(v)
+    # Family 4: Indoor arena / hockey / night stadium (dark navy/slate rafters + steel grey + red/white/blue!)
+    for bg_c in (0x01, 0x02, 0x00):
+        for blue_c in (0x02, 0x12, 0x01):
+            for red_c in (0x16, 0x06):
+                v = list(p_base)
+                v[1], v[2], v[3], v[10], v[11] = bg_c, 0x00, 0x10, blue_c, red_c
+                seeds.append(v)
+    # Family 5: Synthwave / Neon sunset (purple + hot pink + sunset orange + Miami cyan!)
+    for purp in (0x13, 0x03, 0x14):
+        for pink in (0x24, 0x25, 0x14):
+            for cyan in (0x2C, 0x21):
+                v = list(p_base)
+                v[1], v[2], v[3], v[10], v[11] = purp, pink, 0x27, pink, cyan
+                seeds.append(v)
     return seeds
 
 
@@ -650,11 +699,17 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
     }
     cells |= side_cells
 
-    # Editable 16x16 attribute quadrants (includes y=0..1 ABOVE scoreboard + pure side-stand quads y=14,16!)
+    # Editable 16x16 attribute quadrants (includes y=0..1 ABOVE scoreboard, lower scoreboard art panels, and pure side-stand quads y=14,16!)
     quads = set()
+    sb_art_quads = set()
     for y in range(0, 14, 2):
         for x in range(0, 50, 2):
-            if 20 <= x <= 29 and y >= 2:
+            if 20 <= x <= 29 and 2 <= y <= 7:
+                continue
+            if 20 <= x <= 29 and y >= 8:
+                if x in (20, 22, 26, 28) and casing_art:
+                    sb_art_quads.add((x, y))
+                    quads.add((x, y))
                 continue
             if y == 12 and x in (4, 44):
                 continue
@@ -676,6 +731,7 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
             raise ValueError('Couleur NES hors plage 00..3F')
         p[4] = p[8] = p[12] = p[0]
     else:
+        p[5], p[6], p[7] = _sample_court_colors(target, p0)
         p[13], p[15] = _sample_scoreboard_colors(target)
         palette_mode = options.get('fidelity_palette', 'auto_smart')
         extended_presets = {
@@ -714,10 +770,12 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
         w = min(16, 392 - x * 8)
         patch = target[y * 8 : y * 8 + 16, x * 8 : x * 8 + w].reshape(-1, 3)
         total = _chroma_dist(patch, pc, chroma_w=2.0 if y >= 10 else 1.6).min(2).sum(0)
-        if y == 12:
-            red_px = ((patch[:, 0] > 155) & (patch[:, 0] - patch[:, 1] > 55) & (patch[:, 0] - patch[:, 2] > 55)).sum()
-            casing_is_red = (RGB[p[13], 0] > 140) and (RGB[p[13], 0] - RGB[p[13], 1] > 60)
-            q = 3 if (casing_is_red and red_px >= 10) else (3 if total[3] <= total[1] else 1)
+        if (x, y) in sb_art_quads:
+            # Lower scoreboard logo/badge panels: pick between Palette 2 and Palette 3 (both share black 0F & white 30!)
+            q = 2 if total[2] < total[3] * 0.92 else 3
+        elif y == 12:
+            # Banner row: Palettes 1, 2, 3 all share black 0F & white 30!
+            q = min((1, 2, 3), key=lambda idx: float(total[idx]))
         elif y == 10:
             red_px = ((patch[:, 0] > 155) & (patch[:, 0] - patch[:, 1] > 55) & (patch[:, 0] - patch[:, 2] > 55)).sum()
             blue_px = ((patch[:, 2] > 140) & (patch[:, 2] - patch[:, 0] > 45)).sum()
@@ -805,6 +863,8 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
         # Reserve full expanded CHR region for declared stage bank writes (and final EOF byte for IPS length)
         rules.append({'start': len(out) - 1, 'end': len(out), 'category': 'chr_expansion_mmc3', 'source_rule': 'mmc3_256k_chr_eof'})
 
+    allow_overwrite = bool(options.get('_allow_overwrite', False))
+
     def write(off, old, new, category, allow_shared_identical=False):
         if len(old) != len(new):
             raise ValueError('Longueur invalide : ' + sid)
@@ -812,12 +872,12 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
             raise ValueError('Ancre ROM invalide : ' + sid)
         cur = bytes(out[off : off + len(old)])
         if cur == new:
-            if allow_shared_identical:
+            if allow_shared_identical or allow_overwrite:
                 return
             if old != new:
                 raise ValueError('Conflit avec une autre modification : ' + sid)
             return
-        if cur != old:
+        if cur != old and not allow_overwrite:
             raise ValueError('Conflit avec une autre modification : ' + sid)
         out[off : off + len(old)] = new
         rules.append({'start': off, 'end': off + len(old), 'category': category, 'source_rule': sid + ':mmc3_4band'})
@@ -935,7 +995,8 @@ def apply_mmc3_split_panorama(original: bytes, base: bytes, s: dict, im: Image.I
     write(16 + 0x15D45, bytes(len(CROWD_SKIP_BLOB)), CROWD_SKIP_BLOB, 'stage_engine_mmc3', allow_shared_identical=True)
 
     # Register this stage in Bank 11 tables ($A100 chr_base, $A110 anim_mask) & Bank 14 ($D2C0 rle_bank)
-    for st_idx in s['stage_indices']:
+    # Note: $0507 holds the Bank 2 descriptor index (0..4, Hawaii=5..7, US Navy=8, USSR=9), NOT tournament $0054!
+    for st_idx in meta.get('desc_indices', [meta['stage_idx']]):
         if st_idx < 12:
             write(16 + 0x16100 + st_idx, b'\x00', bytes([chr_base]), 'stage_engine_mmc3')
             if animate_crowd:
