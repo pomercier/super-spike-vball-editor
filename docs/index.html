@@ -2,16 +2,16 @@
 <html lang="fr">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPIKE STUDIO WEB · Éditeur ROM NES</title><link rel="stylesheet" href="./style.css"></head>
 <body>
-<header class="top"><div class="brand"><span class="logo">SV</span><div><b>SPIKE STUDIO WEB</b><small>Éditeur ROM NES en ligne (2C02/MMC3)</small></div></div><div class="topactions"><span id="sourceStatus" class="status">Aucune ROM</span><button id="verifyROM" class="ghost" style="display:none">Vérifier</button><input type="file" id="romFile" accept=".nes" hidden><button id="saveProject" class="ghost">💾 Sauver projet</button><button id="loadProject" class="ghost">📂 Ouvrir projet</button><input type="file" id="projectFile" accept=".json,application/json" hidden><button id="build" class="primary">⬇ Télécharger la ROM modifiée</button></div></header>
+<header class="top"><div class="brand"><span class="logo">SV</span><div><b>SPIKE STUDIO WEB</b><small>Online NES ROM editor (2C02/MMC3)</small></div></div><div class="topactions"><span id="sourceStatus" class="status">No ROM loaded</span><button id="verifyROM" class="ghost" style="display:none">Vérifier</button><input type="file" id="romFile" accept=".nes" hidden><button id="saveProject" class="ghost">💾 Save project</button><button id="loadProject" class="ghost">📂 Open project</button><input type="file" id="projectFile" accept=".json,application/json" hidden><button id="build" class="primary">⬇ Download modified ROM</button></div></header>
 <div class="workspace">
-<aside class="sidebar"><div class="sidebar-title">ÉDITEUR WEB <span>NES</span></div>
+<aside class="sidebar"><div class="sidebar-title">WEB EDITOR <span>NES</span></div>
 <nav id="nav">
-<button data-page="home" class="active"><span>◉</span> Accueil / Charger ROM</button>
-<button data-page="stages"><span>▧</span> 1. Décors (terrains)</button>
-<button data-page="chr"><span>▦</span> 2. Tuiles CHR (sprites/décors)</button>
-</nav><div class="sidebar-footer"><b>Comment faire</b><small>1) Charge ta ROM .nes<br>2) Modifie décor/palette/tiles<br>3) Télécharge la ROM modifiée</small><hr><p>Tout se fait dans ton navigateur. La ROM n'est pas envoyée sur internet.</p></div></aside>
-<main id="main"><div class="loading">Chargement…</div></main></div>
-<footer class="foot"><span id="footStatus">Prêt</span><span id="counts"></span></footer>
+<button data-page="home" class="active"><span>◉</span> Home / Load ROM</button>
+<button data-page="stages"><span>▧</span> 1. Stages (backgrounds)</button>
+<button data-page="chr"><span>▦</span> 2. CHR tiles (sprites/backgrounds)</button>
+</nav><div class="sidebar-footer"><b>How to use</b><small>1) Load your .nes ROM<br>2) Edit stage/palette/tiles<br>3) Download modified ROM</small><hr><p>Everything runs in your browser. The ROM is not uploaded.</p></div></aside>
+<main id="main"><div class="loading">Loading…</div></main></div>
+<footer class="foot"><span id="footStatus">Ready</span><span id="counts"></span></footer>
 <script src="./data.js"></script>
 <script src="./app.js"></script>
 </body></html>

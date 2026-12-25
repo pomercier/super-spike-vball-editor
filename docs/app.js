@@ -18,7 +18,7 @@ function status(s,kind=""){const n=$("#footStatus"); n.textContent=s; n.classNam
 function download(name,blob){const a=E("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);}
 function bytesFromHex(hex){const out=new Uint8Array(hex.length/2); for(let i=0;i<out.length;i++) out[i]=parseInt(hex.substr(i*2,2),16); return out;}
 function hexFromBytes(b){return [...b].map(x=>x.toString(16).padStart(2,"0")).join("");}
-function shaNote(){return rom?`ROM chargée: ${romName} (${rom.length} octets)`:"Aucune ROM chargée — clique « Charger une ROM (.nes) »";}
+function shaNote(){return rom?`ROM loaded: ${romName} (${rom.length} bytes)`:"No ROM loaded — click \"Load a ROM (.nes)\"";}
 
 function switchPage(p){page=p; for(const n of document.querySelectorAll("nav button")) n.classList.toggle("active", n.dataset.page===p); render();}
 for(const n of document.querySelectorAll("nav button")) n.onclick=()=>switchPage(n.dataset.page);
@@ -194,7 +194,7 @@ function decodeRLE(romBytes, ptr, banks, dest=0){
 }
 
 function renderStage(s){
-  if(!rom){ main.append(E('p','warn','Charge d\'abord une ROM .nes.')); return; }
+  if(!rom){ main.append(E('p','warn','Load a .nes ROM first.')); return; }
   let im;
   try{ im = renderStageFromRom(s, rom); }
   catch(e){
@@ -211,22 +211,22 @@ function renderStage(s){
 }
 
 function home(){
-  main.append(title('Modifier Super Spike V\'Ball (NES)','Version web : charge ta ROM, modifie, télécharge la ROM modifiée. Tout se fait dans ton navigateur.'));
-  main.append(panel('PARTIE 1 — Charger ta ROM', add(E('div','bighelp','1. Clique « Charger une ROM (.nes) ». 2. Choisis un terrain. 3. Modifie la palette/nom/tiles. 4. Clique « Télécharger la ROM modifiée ».'),
-    add(E('div','toolbar'), btn('📥 Charger une ROM (.nes)', ()=>$('#romFile').click(), 'primary'), E('span','pill', shaNote())) )));
+  main.append(title('Super Spike V\'Ball (NES) Editor','Web version: load your ROM, edit, download the modified ROM. Everything runs in your browser.'));
+  main.append(panel('STEP 1 — Load your ROM', add(E('div','bighelp','1. Click \"Load a ROM (.nes)\". 2. Choose a stage. 3. Edit palette/name/tiles. 4. Click \"Download modified ROM\".'),
+    add(E('div','toolbar'), btn('📥 Load a ROM (.nes)', ()=>$('#romFile').click(), 'primary'), E('span','pill', shaNote())) )));
   const cards=E('div','cards');
   for(const s of STAGE.stages){ const card=add(E('div','card'),E('small','', 'Terrain'),E('strong','',s.name.original),E('small','', 'ID '+s.id)); card.append(btn('Ouvrir',()=>{selectedStage=s.id; switchPage('stages');})); cards.append(card); }
-  main.append(panel('PARTIE 2 — Choisir un décor', cards));
+  main.append(panel('STEP 2 — Choose a stage', cards));
 }
 
 let selectedStage=STAGE.stages[0].id;
 function stagesPage(){
   const s=STAGES[selectedStage] || STAGE.stages[0]; selectedStage=s.id;
-  main.append(title('Décors / Terrains','Aperçu réel de la ROM chargée. Modifie palette/nom, puis télécharge la ROM.'));
+  main.append(title('Stages / Backgrounds','Real preview from the loaded ROM. Edit palette/name, then download the ROM.'));
   const sel=E('select'); for(const st of STAGE.stages){ const o=E('option','',st.name.original); o.value=st.id; if(st.id===s.id) o.selected=true; sel.append(o);} sel.onchange=()=>{selectedStage=sel.value; render();};
-  main.append(panel('PARTIE 1 — Choisir le terrain', sel, E('p','hint',shaNote())));
+  main.append(panel('STEP 1 — Choose stage', sel, E('p','hint',shaNote())));
   const canvas = renderStage(s);
-  main.append(panel('PARTIE 2 — Aperçu NES réel (état de la ROM)', canvas || E('p','warn','Charge une ROM.')));
+  main.append(panel('STEP 2 — Real NES preview (loaded ROM state)', canvas || E('p','warn','Load a ROM.')));
 
   // Palette editor
   const palOff=16+parseInt(s.palettes.prg_offset_hex,16);
@@ -242,33 +242,49 @@ function stagesPage(){
       const inp=E('select');
       for(let v=0;v<64;v++){ const o=E('option','',v.toString(16).toUpperCase().padStart(2,'0')); o.value=v; if(v===val) o.selected=true; inp.append(o); }
       inp.disabled = !s.palettes.editable_indices.includes(i) || !rom;
-      inp.onchange=()=>{ if(!rom) return; rom[palOff+i]=parseInt(inp.value,10); sample.style.background=`rgb(${NESPAL[rom[palOff+i]][0]},${NESPAL[rom[palOff+i]][1]},${NESPAL[rom[palOff+i]][2]})`; status('Palette modifiée (en mémoire).','ok'); render(); };
+      inp.onchange=()=>{ if(!rom) return; rom[palOff+i]=parseInt(inp.value,10); sample.style.background=`rgb(${NESPAL[rom[palOff+i]][0]},${NESPAL[rom[palOff+i]][1]},${NESPAL[rom[palOff+i]][2]})`; status('Palette changed (in memory).','ok'); render(); };
       wrap.append(sample,inp,E('small','hint',i+(inp.disabled?' fixe':' modifiable')));
       palBox.append(wrap);
     }
   }
   rebuildPal();
-  main.append(panel('PARTIE 3 — Palette NES (modification réelle)', palBox, E('p','hint','Couleurs NES 0x00-0x3F. Les couleurs fixes sont protégées (gameplay/HUD).')));
+  main.append(panel('STEP 3 — NES palette (real edit)', palBox, E('p','hint','NES colors 0x00-0x3F. Locked colors are protected (gameplay/HUD).')));
 
   // Name editor
   const nameBox=E('div');
   if(s.name.editable){
-    const inp=E('input'); inp.value=s.name.original; inp.maxLength=11;
+    const inp=E('input'); inp.maxLength=11;
+    // read actual name from ROM when available
+    let romNameVal = s.name.original;
+    if(rom){
+      try{
+        for(const o of (s.name.occurrences||[])){
+          if(o.context==='map_label') continue;
+          if(o.prg_offset_hex && o.max_bytes){
+            const off=16+parseInt(o.prg_offset_hex,16); const n=o.max_bytes;
+            let name=''; let ok=true;
+            for(let i=0;i<n;i++){ const b=rom[off+i]; if(b===63) name+=' '; else if(b<=25) name+=String.fromCharCode(65+b); else { ok=false; break; } }
+            if(ok && name.trim()) { romNameVal=name.trimEnd(); break; }
+          }
+        }
+      }catch(e){}
+    }
+    inp.value=romNameVal;
     inp.onchange=()=>{
-      if(!rom) { status('Charge une ROM d\'abord.','warn'); return; }
-      try{ applyName(s, inp.value.toUpperCase()); status('Nom modifié.','ok'); }
+      if(!rom) { status('Load a ROM first.','warn'); return; }
+      try{ applyName(s, inp.value.toUpperCase()); status('Name changed.','ok'); }
       catch(e){ status(e.message,'error'); }
     };
-    nameBox.append(add(E('div','field'),E('label','', 'Nom du terrain (A-Z espace)'), inp));
+    nameBox.append(add(E('div','field'),E('label','', 'Stage name (A-Z space)'), inp));
   } else {
-    nameBox.append(E('p','hint','Ce terrain n\'a pas de nom de lieu modifiable indépendamment (utilise Équipes/textes).'));
+    nameBox.append(E('p','hint','This stage has no independent place-name field.'));
   }
-  main.append(panel('PARTIE 4 — Nom', nameBox));
+  main.append(panel('STEP 4 — Name', nameBox));
 
-  main.append(panel('PARTIE 5 — Exporter', add(E('div','toolbar'),
-    btn('⬇ Télécharger la ROM modifiée (.nes)', ()=>{ if(!rom) return status('Charge une ROM d\'abord.','warn'); download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('ROM téléchargée.','ok'); }, 'primary'),
-    btn('Réinitialiser ce terrain (palette/nom)', ()=>{ if(!rom) return; const orig=originalRomBytes; if(!orig) return status('Recharge la ROM originale pour reset.','warn'); rom.set(orig.slice(palOff,palOff+16), palOff); status('Palette reset (nom nécessite reload ROM source).','ok'); render(); })
-  ), E('p','hint','Les modifications sont appliquées en mémoire dans le navigateur puis exportées dans le fichier .nes.')));
+  main.append(panel('STEP 5 — Export', add(E('div','toolbar'),
+    btn('⬇ Download modified ROM (.nes)', ()=>{ if(!rom) return status('Load a ROM first.','warn'); download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('ROM downloaded.','ok'); }, 'primary'),
+    btn('Reset stage palette', ()=>{ if(!rom) return; const orig=originalRomBytes; if(!orig) return status('Reload the original ROM to fully reset.','warn'); rom.set(orig.slice(palOff,palOff+16), palOff); status('Palette reset.','ok'); render(); })
+  ), E('p','hint','Edits are applied in browser memory and exported to a .nes file.')));
 }
 
 let originalRomBytes=null;
@@ -289,8 +305,8 @@ function applyName(stage, name){
 }
 
 function chrPage(){
-  main.append(title('Tuiles CHR (sprites/décors)','Édition pixel 2bpp des banques CHR. Charge une ROM, choisis une banque, clique pour peindre.'));
-  if(!rom){ main.append(E('p','warn','Charge une ROM d\'abord.')); return; }
+  main.append(title('CHR Tiles (sprites/backgrounds)','2bpp pixel editing of CHR banks. Load a ROM, pick a bank, click to paint.'));
+  if(!rom){ main.append(E('p','warn','Load a ROM first.')); return; }
   let bank=0, tile=0, color=1;
   const bankSel=E('select'); for(let i=0;i<128;i++){ const o=E('option','',`Banque ${i.toString(16).toUpperCase().padStart(2,'0')} (${i})`); o.value=i; bankSel.append(o);}
   const info=E('div','hint','');
@@ -322,34 +338,34 @@ function chrPage(){
     const pix=decodeTile(rom.slice(base,base+16));
     for(let i=0;i<64;i++){ const c=pal[pix[i]]; img.data[i*4]=c[0]; img.data[i*4+1]=c[1]; img.data[i*4+2]=c[2]; img.data[i*4+3]=255; }
     ctx.putImageData(img,0,0);
-    info.textContent=`Banque ${bank} (0x${bank.toString(16).toUpperCase()}) — tuile ${tile} (0x${tile.toString(16).toUpperCase()}) — couleur active ${color}`;
+    info.textContent=`Bank ${bank} (0x${bank.toString(16).toUpperCase()}) — tile ${tile} (0x${tile.toString(16).toUpperCase()}) — active color ${color}`;
   }
   canvas.onclick=(e)=>{ const r=canvas.getBoundingClientRect(); const x=Math.floor((e.clientX-r.left)/r.width*128); const y=Math.floor((e.clientY-r.top)/r.height*128); tile=Math.floor(y/16)*8 + Math.floor(x/16); if(tile>63) tile=63; drawBank(); };
-  tileCanvas.onclick=(e)=>{ const r=tileCanvas.getBoundingClientRect(); const x=Math.floor((e.clientX-r.left)/r.width*8); const y=Math.floor((e.clientY-r.top)/r.height*8); const base=16+131072 + bank*1024 + tile*16; const pix=decodeTile(rom.slice(base,base+16)); pix[y*8+x]=color; rom.set(encodeTile(pix), base); drawBank(); status('Tuile modifiée.','ok'); };
+  tileCanvas.onclick=(e)=>{ const r=tileCanvas.getBoundingClientRect(); const x=Math.floor((e.clientX-r.left)/r.width*8); const y=Math.floor((e.clientY-r.top)/r.height*8); const base=16+131072 + bank*1024 + tile*16; const pix=decodeTile(rom.slice(base,base+16)); pix[y*8+x]=color; rom.set(encodeTile(pix), base); drawBank(); status('Tile changed.','ok'); };
   bankSel.onchange=()=>{ bank=parseInt(bankSel.value,10); tile=0; drawBank(); };
   const colorsBox=add(E('div','toolbar'));
   for(let i=0;i<4;i++){ const b=btn(String(i),()=>{color=i;},''); b.style.background=`rgb(${pal[i][0]},${pal[i][1]},${pal[i][2]})`; b.style.color=i<2?'#fff':'#000'; colorsBox.append(b); }
   drawBank();
-  main.append(panel('PARTIE 1 — Banque CHR', bankSel, info, add(E('div','toolbar'),canvas,tileCanvas), E('div','label','Couleur de peinture'), colorsBox, E('p','hint','Clique une tuile dans la banque, puis clique un pixel dans la tuile à droite pour le peindre.')));
-  main.append(panel('PARTIE 2 — Exporter', btn('⬇ Télécharger la ROM modifiée (.nes)', ()=>{ download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('ROM téléchargée.','ok'); }, 'primary')));
+  main.append(panel('STEP 1 — CHR bank', bankSel, info, add(E('div','toolbar'),canvas,tileCanvas), E('div','label','Paint color'), colorsBox, E('p','hint','Click a tile in the bank, then click a pixel in the large tile to paint it.')));
+  main.append(panel('PARTIE 2 — Exporter', btn('⬇ Download modified ROM (.nes)', ()=>{ download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('ROM downloaded.','ok'); }, 'primary')));
 }
 
-function render(){ main.replaceChildren(); if(page==='home') home(); else if(page==='stages') stagesPage(); else if(page==='chr') chrPage(); else { main.append(title('Page','Utilise le menu de gauche.')); } }
+function render(){ main.replaceChildren(); if(page==='home') home(); else if(page==='stages') stagesPage(); else if(page==='chr') chrPage(); else { main.append(title('Page','Use the menu on the left.')); } }
 
 // ROM loading
 $('#romFile').onchange=async(e)=>{
   const f=e.target.files[0]; if(!f) return;
   const buf=new Uint8Array(await f.arrayBuffer());
   rom=buf; romName=f.name; originalRomBytes=new Uint8Array(buf); // for reset reference (loaded state)
-  status(`ROM chargée: ${f.name} (${buf.length} octets) — état réel affiché.`, 'ok');
-  $('#sourceStatus').textContent = 'ROM chargée · ' + f.name;
+  status(`ROM loaded: ${f.name} (${buf.length} bytes) — real ROM state shown.`, 'ok');
+  $('#sourceStatus').textContent = 'ROM loaded · ' + f.name;
   render();
   e.target.value='';
 };
 
 $('#saveProject').onclick=()=>{ download('spike_project.json', new Blob([JSON.stringify(project,null,2)],{type:'application/json'})); };
 $('#loadProject').onclick=()=>$('#projectFile').click();
-$('#projectFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; try{ project={...fresh(),...JSON.parse(await f.text())}; status('Projet chargé','ok'); render(); }catch(err){ status(err.message,'error'); } e.target.value=''; };
-$('#build').onclick=()=>{ if(!rom) return status('Charge une ROM d\'abord.','warn'); download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('ROM modifiée téléchargée.','ok'); };
+$('#projectFile').onchange=async e=>{ const f=e.target.files[0]; if(!f) return; try{ project={...fresh(),...JSON.parse(await f.text())}; status('Project loaded','ok'); render(); }catch(err){ status(err.message,'error'); } e.target.value=''; };
+$('#build').onclick=()=>{ if(!rom) return status('Load a ROM first.','warn'); download((romName.replace(/\.nes$/i,'')||'spike')+'_modifiee.nes', new Blob([rom],{type:'application/octet-stream'})); status('Modified ROM downloaded.','ok'); };
 
 render();

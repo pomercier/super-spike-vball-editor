@@ -63,9 +63,13 @@ function makePalette(data,safe,change){
  for(let i=0;i<16;i++){let v=parseInt(data[i],16),sm=E("div","sample");sm.style.backgroundColor="rgb("+cat.palette[v].join(",")+")";let sel=select(cat.palette.map((c,k)=>[k.toString(16).padStart(2,"0"),k.toString(16).toUpperCase().padStart(2,"0")]),data[i],x=>{data[i]=x;sm.style.backgroundColor="rgb("+cat.palette[parseInt(x,16)].join(",")+")";change([...data])});sel.disabled=!safe.includes(i);root.append(add(E("div",sel.disabled?"lock":""),sm,sel,E("small","hint",i+(sel.disabled?" · fixe":" · libre"))))}
  return root
 }
-function resourcePage(kind){
+async function resourcePage(kind){
  const key=kind==="stage"?"stages":"screens",items=kind==="stage"?cat.stages:cat.groups;
  let id=selection[key]||items[0].id;selection[key]=id;let s=items.find(x=>x.id===id),cur=project[key][id]||{},seq=viewSeq,context=s.contexts?.[0]?.id;
+ // Load real values from currently loaded ROM (so modified ROM shows its actual state).
+ let romVals=null; try{ if(kind==="stage"){ const rs=await api("/api/rom/status"); if(rs && !rs.is_original){ romVals=await api("/api/rom/stage_values/"+id); } } }catch(e){}
+ if(romVals && !cur.palette && romVals.palette) { cur={...cur, palette:romVals.palette}; }
+ if(romVals && !cur.name && romVals.name && romVals.name!==s.name) { cur={...cur, name:romVals.name}; }
  main.append(title(kind==="stage"?"Atelier des terrains":"Carte, portraits et illustrations",kind==="stage"?"Neuf décors panoramiques. Les zones de gameplay restent verrouillées.":"Douze groupes d'écrans, avec les curseurs et la navigation préservés en mode sûr."));
  let chooser=select(items.map(x=>[x.id,x.name+(x.indices?" · "+x.indices.join(","):"")]),id,v=>{selection[key]=v;render()});
  let summary=add(E("div","toolbar"),E("span","pill",s.slots+" tuiles autorisées"),E("span","pill",kind==="stage"?"512×240":"256×240"),E("span","pill",kind==="stage"?"392 px visibles":s.contexts.length+" contexte(s)"));
