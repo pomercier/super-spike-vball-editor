@@ -39,7 +39,7 @@ def local_only():
 def headers(response):
     response.headers["Cache-Control"]="no-store"
     response.headers["X-Content-Type-Options"]="nosniff"
-    response.headers["Content-Security-Policy"]="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+    response.headers["Content-Security-Policy"]="default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     return response
 @app.errorhandler(ValueError)
 def bad(exc):return jsonify(error=str(exc)),400
@@ -49,6 +49,8 @@ def big(exc):return jsonify(error="Projet trop volumineux (32 Mio maximum)"),413
 def home():return send_file(HERE/"index.html")
 @app.get("/app.js")
 def js():return send_file(HERE/"app.js")
+@app.get("/dx_theme.js")
+def dx_js():return send_file(HERE/"dx_theme.js")
 @app.get("/style.css")
 def css():return send_file(HERE/"style.css")
 def chr_bank_count(rom=None):

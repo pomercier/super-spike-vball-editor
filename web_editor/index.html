@@ -1,22 +1,111 @@
 <!doctype html>
 <html lang="fr">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPIKE STUDIO · Éditeur ROM local</title><link rel="stylesheet" href="/style.css"></head>
-<body>
-<header class="top"><div class="brand"><span class="logo">SV</span><div><b>SPIKE STUDIO</b><small>Éditeur ROM local · NES vraie (2C02/MMC3)</small></div></div><div class="topactions"><span id="sourceStatus" class="status">Vérification…</span><button id="verifyROM" class="ghost">📥 Charger une ROM (.nes)</button><input type="file" id="romFile" accept=".nes" hidden><button id="saveProject" class="ghost">💾 Sauver projet</button><button id="loadProject" class="ghost">📂 Ouvrir projet</button><input type="file" id="projectFile" accept=".json,application/json" hidden><button id="build" class="primary">⬇ Compiler la ROM</button></div></header>
-<div class="workspace">
-<aside class="sidebar"><div class="sidebar-title">ATELIER LOCAL <span>V0.3</span></div>
-<nav id="nav">
-<button data-page="home" class="active"><span>◉</span> Accueil / Guide</button>
-<button data-page="stages"><span>▧</span> 1. Décors (terrains)</button>
-<button data-page="sprites"><span>▥</span> 2. Sprites (personnages/objets)</button>
-<button data-page="screens"><span>▣</span> 3. Carte &amp; écrans</button>
-<button data-page="teams"><span>▤</span> 4. Noms / textes</button>
-<button data-page="music"><span>♫</span> 5. Musique / sons</button>
-<button data-page="chr"><span>▦</span> Avancé : tuiles CHR brutes</button>
-<button data-page="arch"><span>◈</span> Infos ROM (technique)</button>
-</nav><div class="sidebar-footer"><b>Que faire ?</b><small>1) Choisis un atelier<br>2) Importe/modifie<br>3) Prévisualise NES<br>4) Compile la ROM</small><hr><button id="undo" class="ghost">↶ Annuler</button><button id="redo" class="ghost">↷ Rétablir</button><button id="reset" class="ghost">Nouveau projet</button><p>La ROM originale n'est jamais modifiée. Tout reste sur ton PC.</p></div></aside>
-<main id="main"><div class="loading">Chargement du moteur local…</div></main></div>
-<footer class="foot"><span id="footStatus">Prêt</span><span id="counts"></span></footer>
-<dialog id="result"><div class="dialog-head"><h2>Résultat de compilation</h2><button id="closeResult" class="ghost">Fermer</button></div><div id="resultBody"></div></dialog>
-<script src="/app.js" defer></script>
-</body></html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SUPER SPIKE V'BALL · SPIKE STUDIO NES DX</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="crt-active">
+  <canvas id="bg-canvas"></canvas>
+  <div id="crt-overlay"></div>
+
+  <header class="top">
+    <div class="brand">
+      <div class="logo ball-bounce" aria-hidden="true">
+        <svg width="42" height="42" viewBox="0 0 16 16">
+          <rect x="5" y="1" width="6" height="1" fill="#000"/><rect x="3" y="2" width="2" height="1" fill="#000"/><rect x="11" y="2" width="2" height="1" fill="#000"/>
+          <rect x="2" y="3" width="1" height="2" fill="#000"/><rect x="13" y="3" width="1" height="2" fill="#000"/><rect x="1" y="5" width="1" height="6" fill="#000"/>
+          <rect x="14" y="5" width="1" height="6" fill="#000"/><rect x="2" y="11" width="1" height="2" fill="#000"/><rect x="13" y="11" width="1" height="2" fill="#000"/>
+          <rect x="3" y="13" width="2" height="1" fill="#000"/><rect x="11" y="13" width="2" height="1" fill="#000"/><rect x="5" y="14" width="6" height="1" fill="#000"/>
+          <rect x="5" y="2" width="6" height="12" fill="#fff"/><rect x="3" y="3" width="10" height="10" fill="#fff"/><rect x="2" y="5" width="12" height="6" fill="#fff"/>
+          <rect x="5" y="2" width="6" height="3" fill="#ffd700"/><rect x="3" y="3" width="3" height="2" fill="#ffd700"/>
+          <rect x="2" y="6" width="4" height="5" fill="#00b4ff"/><rect x="10" y="6" width="4" height="5" fill="#ff4500"/>
+          <rect x="6" y="5" width="1" height="8" fill="#1e293b"/><rect x="9" y="5" width="1" height="8" fill="#1e293b"/><rect x="3" y="5" width="10" height="1" fill="#1e293b"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-badges">
+          <span class="badge-red">TECHNŌS 1990</span>
+          <span class="badge-cyan">NES DX · 2C02/MMC3</span>
+        </div>
+        <b class="arcade-title">SPIKE STUDIO DX</b>
+        <small>Éditeur ROM local · Vraie NES physique</small>
+      </div>
+    </div>
+
+    <div class="topactions">
+      <div class="dx-toggles">
+        <button id="btn-theme" type="button" class="dx-toggle" title="Changer le décor d'arrière-plan">🌴 DAYTONA</button>
+        <button id="btn-crt" type="button" class="dx-toggle dx-on" title="Activer/désactiver les scanlines CRT"><span class="dx-dot"></span> CRT: ON</button>
+        <button id="btn-sfx" type="button" class="dx-toggle dx-on" title="Sons 8-bit de l'interface">🔊 SFX: ON</button>
+      </div>
+      <span id="sourceStatus" class="status">Vérification…</span>
+      <button id="verifyROM" class="ghost">📥 Charger ROM (.nes)</button>
+      <input type="file" id="romFile" accept=".nes" hidden>
+      <button id="saveProject" class="ghost">💾 Sauver</button>
+      <button id="loadProject" class="ghost">📂 Ouvrir</button>
+      <input type="file" id="projectFile" accept=".json,application/json" hidden>
+      <button id="build" class="primary">▶ COMPILER LA ROM</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-title">ATELIER NES DX <span>V1.0</span></div>
+      <nav id="nav">
+        <button data-page="home" class="active"><span>◉</span> Accueil / Guide</button>
+        <button data-page="stages"><span>▧</span> 1. Décors (terrains)</button>
+        <button data-page="sprites"><span>▥</span> 2. Sprites (personnages)</button>
+        <button data-page="screens"><span>▣</span> 3. Carte &amp; écrans</button>
+        <button data-page="teams"><span>▤</span> 4. Noms / textes</button>
+        <button data-page="music"><span>♫</span> 5. Musique / sons 2A03</button>
+        <button data-page="chr"><span>▦</span> Avancé : CHR brutes</button>
+        <button data-page="arch"><span>◈</span> Infos ROM (MMC3)</button>
+      </nav>
+      <div class="sidebar-footer">
+        <b>MODE ARCADE</b>
+        <small>1) Choisis un atelier<br>2) Importe ou dessine<br>3) Prévisualise NES<br>4) Compile la ROM</small>
+        <hr>
+        <button id="undo" class="ghost">↶ Annuler</button>
+        <button id="redo" class="ghost">↷ Rétablir</button>
+        <button id="reset" class="ghost">Nouveau projet</button>
+        <p>ROM originale intacte · 100 % local sur ton PC.</p>
+      </div>
+    </aside>
+    <main id="main"><div class="loading">CHARGEMENT DU MOTEUR NES DX…</div></main>
+  </div>
+
+  <footer class="foot">
+    <div class="foot-left">
+      <span id="footStatus">Prêt</span>
+      <span id="counts"></span>
+    </div>
+    <div class="nes-pad-bar" aria-label="Contrôles rapides NES">
+      <div class="pad-group">
+        <button id="pad-up" type="button" class="pad-dpad" title="Atelier précédent">▲</button>
+        <button id="pad-down" type="button" class="pad-dpad" title="Atelier suivant">▼</button>
+      </div>
+      <div class="pad-group">
+        <button id="pad-select" type="button" class="pad-pill" title="Changer décor DX">SELECT</button>
+        <button id="pad-start" type="button" class="pad-pill" title="Compiler la ROM">START</button>
+      </div>
+      <div class="pad-group">
+        <button id="pad-b" type="button" class="pad-ab" title="Annuler (Undo)">B</button>
+        <button id="pad-a" type="button" class="pad-ab" title="Sauver le projet">A</button>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="result">
+    <div class="dialog-head">
+      <h2>RÉSULTAT DE COMPILATION</h2>
+      <button id="closeResult" class="ghost">Fermer</button>
+    </div>
+    <div id="resultBody"></div>
+  </dialog>
+
+  <script src="/dx_theme.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>
