@@ -1,0 +1,86 @@
+{
+  "format": "two tile rows",
+  "glyphs": {
+    "A": [
+      "e0 e1",
+      "f0 f1"
+    ],
+    "B": [
+      "c0 c1",
+      "d0 d1"
+    ],
+    "C": [
+      "c6 c7",
+      "d6 d7"
+    ],
+    "E": [
+      "c0 ce",
+      "d0 de"
+    ],
+    "I": [
+      "cf",
+      "df"
+    ],
+    "J": [
+      "9f c8",
+      "f4 ca"
+    ],
+    "L": [
+      "f8 9f",
+      "da f9"
+    ],
+    "M": [
+      "c2 c3",
+      "d2 d3"
+    ],
+    "N": [
+      "c4 c5",
+      "d4 d5"
+    ],
+    "O": [
+      "c6 cb",
+      "d6 ca"
+    ],
+    "P": [
+      "c0 c9",
+      "db d9"
+    ],
+    "R": [
+      "c0 c1",
+      "db d8"
+    ],
+    "S": [
+      "ec ed",
+      "fc fd"
+    ],
+    "T": [
+      "ee ef",
+      "fe ff"
+    ],
+    "U": [
+      "f8 c8",
+      "d6 ca"
+    ],
+    "V": [
+      "e2 e3",
+      "f2 f3"
+    ],
+    "X": [
+      "e6 e7",
+      "f6 f7"
+    ],
+    "Y": [
+      "e8 e9",
+      "fe ff"
+    ],
+    "Z": [
+      "ea eb",
+      "fa fb"
+    ],
+    " ": [
+      "9f 9f",
+      "9f 9f"
+    ]
+  },
+  "proof": "opponent_5..11 VRAM nametables and identical active font tile bytes"
+}

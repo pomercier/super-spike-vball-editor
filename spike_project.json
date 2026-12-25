@@ -1,0 +1,46 @@
+{
+  "source_sha256": "48f3ebb95f2436b9ba9f50ab4fe9d3509409f38727a56e6e4f376ce2f03849f9",
+  "teams": {},
+  "affiliations": {
+    "state_01": {
+      "name": "QUEBEC"
+    },
+    "state_02": {
+      "name": "QUEBEC"
+    },
+    "state_03": {
+      "name": "QUEBEC"
+    },
+    "state_04": {
+      "name": "QUEBEC"
+    },
+    "state_05": {
+      "name": "QUEBEC"
+    },
+    "state_06": {
+      "name": "QUEBEC"
+    },
+    "state_07": {
+      "name": "QUEBEC"
+    },
+    "state_08": {
+      "name": "QUEBEC"
+    },
+    "state_09": {
+      "name": "QUEBEC"
+    },
+    "state_10": {
+      "name": "QUEBEC"
+    },
+    "state_11": {
+      "name": "QUEBEC"
+    },
+    "state_12": {
+      "name": "QUEBEC"
+    }
+  },
+  "stages": {},
+  "screens": {},
+  "chr": {},
+  "expert": false
+}

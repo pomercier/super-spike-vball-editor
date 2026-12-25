@@ -1,0 +1,19 @@
+{
+  "source_path": "rom/original.nes",
+  "sha256": "48f3ebb95f2436b9ba9f50ab4fe9d3509409f38727a56e6e4f376ce2f03849f9",
+  "file_size_bytes": 262160,
+  "ines_header": {
+    "prg_size_bytes": 131072,
+    "chr_size_bytes": 131072,
+    "mapper": 4,
+    "mirroring": "horizontal",
+    "has_trainer": false,
+    "trainer_size_bytes": 0,
+    "prg_file_offset": 16,
+    "chr_file_offset": 131088,
+    "is_standalone_verified": true
+  },
+  "roundtrip_sha256_match": true,
+  "prg_8k_banks": 16,
+  "chr_1k_banks": 128
+}

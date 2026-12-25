@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SPIKE STUDIO · Éditeur ROM local</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header class="top"><div class="brand"><span class="logo">SV</span><div><b>SPIKE STUDIO</b><small>Éditeur ROM local · NES vraie (2C02/MMC3)</small></div></div><div class="topactions"><span id="sourceStatus" class="status">Vérification…</span><button id="verifyROM" class="ghost">📥 Charger une ROM (.nes)</button><input type="file" id="romFile" accept=".nes" hidden><button id="saveProject" class="ghost">💾 Sauver projet</button><button id="loadProject" class="ghost">📂 Ouvrir projet</button><input type="file" id="projectFile" accept=".json,application/json" hidden><button id="build" class="primary">⬇ Compiler la ROM</button></div></header>
+<div class="workspace">
+<aside class="sidebar"><div class="sidebar-title">ATELIER LOCAL <span>V0.3</span></div>
+<nav id="nav">
+<button data-page="home" class="active"><span>◉</span> Accueil / Guide</button>
+<button data-page="stages"><span>▧</span> 1. Décors (terrains)</button>
+<button data-page="sprites"><span>▥</span> 2. Sprites (personnages/objets)</button>
+<button data-page="screens"><span>▣</span> 3. Carte &amp; écrans</button>
+<button data-page="teams"><span>▤</span> 4. Noms / textes</button>
+<button data-page="music"><span>♫</span> 5. Musique / sons</button>
+<button data-page="chr"><span>▦</span> Avancé : tuiles CHR brutes</button>
+<button data-page="arch"><span>◈</span> Infos ROM (technique)</button>
+</nav><div class="sidebar-footer"><b>Que faire ?</b><small>1) Choisis un atelier<br>2) Importe/modifie<br>3) Prévisualise NES<br>4) Compile la ROM</small><hr><button id="undo" class="ghost">↶ Annuler</button><button id="redo" class="ghost">↷ Rétablir</button><button id="reset" class="ghost">Nouveau projet</button><p>La ROM originale n'est jamais modifiée. Tout reste sur ton PC.</p></div></aside>
+<main id="main"><div class="loading">Chargement du moteur local…</div></main></div>
+<footer class="foot"><span id="footStatus">Prêt</span><span id="counts"></span></footer>
+<dialog id="result"><div class="dialog-head"><h2>Résultat de compilation</h2><button id="closeResult" class="ghost">Fermer</button></div><div id="resultBody"></div></dialog>
+<script src="/app.js" defer></script>
+</body></html>
