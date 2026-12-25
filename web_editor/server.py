@@ -151,7 +151,15 @@ def live_screen_preview(rom, ctx):
         from inventory_maps import render as map_render
         prg=rom[16:16+131072]
         nt=bytearray.fromhex(ctx["nametable_hex"])
-        desc_off = 0x42F7 if ctx["id"]=="p3_state_probe_states" else None
+        desc_map={
+            "p3_state_probe_states": 0x42F7,
+            "p2_stage_0_intro": 0x4213,
+            "p2_stage_1_intro": 0x4229,
+            "p2_stage_2_intro": 0x423F,
+            "p2_stage_3_intro": 0x4255,
+            "p2_stage_4_intro": 0x426B,
+        }
+        desc_off = desc_map.get(ctx["id"])
         if desc_off is not None:
             pos=desc_off+5
             while pos<len(prg) and prg[pos]!=0xFF:
@@ -162,6 +170,17 @@ def live_screen_preview(rom, ctx):
                     n=min(len(plain),1024-rel)
                     nt[rel:rel+n]=plain[:n]
                 pos+=4
+            if ctx["id"]=="p3_state_probe_states":
+                # Overlay live default 1P (row 22, col 12) & 2P (row 25, col 12) city names from $D50C!
+                for row, idx_off in ((22, 0x1C9CB), (25, 0x1C9CF)):
+                    idx=prg[idx_off]
+                    if idx<50:
+                        po=0x1D50C+2*(0x14+idx)
+                        scpu=prg[po]|(prg[po+1]<<8)
+                        soff=0x1C000+(scpu-0xC000)
+                        for j in range(14):
+                            b=prg[soff+j]
+                            nt[row*32+12+j]=0xFF if b==0x48 else b
             pal_off=16+int(ctx["palette_prg_offset_hex"],16)
             return map_render(bytes(nt), ctx["banks"], rom[pal_off:pal_off+16], rom)
         raise
@@ -610,7 +629,7 @@ def preview():
         rom,_,report=build_project(obj["project"]);kind=obj["kind"];ident=obj["id"]
         if kind=="stage":im=stage_preview(rom,STAGES[ident])
         elif kind=="screen":
-            g=GROUPS[ident];cid=obj.get("context");c=next((x for x in g["contexts"] if x["id"]==cid),g["contexts"][0]);im=screen_preview(rom,c)
+            g=GROUPS[ident];cid=obj.get("context");c=next((x for x in g["contexts"] if x["id"]==cid),g["contexts"][0]);im=live_screen_preview(rom,c)
         elif kind=="chr":im=bank_image(rom,int(ident))
         else:raise ValueError("Type de prévisualisation inconnu")
         f=io.BytesIO();im.save(f,format="PNG")
@@ -681,7 +700,7 @@ def rom_preview_current():
     elif kind=="screen":
         g=GROUPS[ident]; cid=obj.get("context")
         c=next((x for x in g["contexts"] if x["id"]==cid), g["contexts"][0])
-        im=screen_preview(rom,c)
+        im=live_screen_preview(rom,c)
     elif kind=="chr": im=bank_image(rom,int(ident))
     else: raise ValueError("Type de prévisualisation inconnu")
     f=io.BytesIO(); im.save(f,format="PNG")

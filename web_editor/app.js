@@ -120,6 +120,7 @@ async function resourcePage(kind){
     cities:clone(qp.active_in_rom?qp.rom_cities:qp.default_cities),
   });
   let qcState=project.quebec_map?clone(project.quebec_map):makeDefaultQc();
+  if(!project.quebec_map){ project.quebec_map=clone(qcState); counts(); }
   qcLiveActive=!!qcState.enabled;
   let qcSelIdx=qcState.default_1p??26;
   let qcFilter="";
