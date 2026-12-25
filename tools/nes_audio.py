@@ -531,132 +531,238 @@ def _parse_midi_to_4ch(midi_bytes: bytes, nes_freqs: np.ndarray, step_sec: float
     return p1, p2, tri, grid_drum, int(round(60e6 / tempo_us))
 
 
-def _transcribe_pcm_to_4ch(pcm: np.ndarray, sr: int, nes_freqs: np.ndarray, max_steps: int = 180):
-    """Multi-band spectral pitch + onset transcription into 4 authentic NES channels."""
-    # Trim leading silence
+def _transcribe_pcm_to_4ch(
+    pcm: np.ndarray,
+    sr: int,
+    nes_freqs: np.ndarray,
+    max_steps: int = 192,
+    bpm_override: int | None = None,
+):
+    """High-musicality HPSS + 64-note NES harmonic salience + Krumhansl key detection
+    + Viterbi melodic/bass tracking + consonant Pulse 2 harmony + percussive drums.
+    """
+    from scipy.ndimage import median_filter
+
+    # Normalize & find energetic musical start (skip quiet intros / silence)
     abs_p = np.abs(pcm)
     mx = float(abs_p.max()) or 1.0
-    pcm = pcm / mx
-    above = np.where(abs_p > mx * 0.04)[0]
-    if len(above):
-        pcm = pcm[max(0, int(above[0]) - sr // 20) :]
+    pcm = (pcm / mx).astype(np.float32)
+    win_rms = np.sqrt(np.convolve(pcm ** 2, np.ones(sr // 4, dtype=np.float32) / (sr // 4), mode="valid"))
+    if len(win_rms):
+        peak_rms = float(win_rms.max()) or 1.0
+        active = np.where(win_rms > peak_rms * 0.22)[0]
+        if len(active):
+            pcm = pcm[max(0, int(active[0]) - sr // 10) :]
 
-    # Estimate tempo via onset autocorrelation (range 85..170 BPM)
-    hop_o = 512
-    n_f = max(1, (len(pcm) - 1024) // hop_o)
-    win = np.hanning(1024).astype(np.float32)
-    flux = np.zeros(n_f, dtype=np.float32)
-    prev_mag = None
-    for i in range(n_f):
-        seg = pcm[i * hop_o : i * hop_o + 1024]
-        if len(seg) < 1024:
-            break
-        mag = np.abs(np.fft.rfft(seg * win))
-        if prev_mag is not None:
-            flux[i] = float(np.maximum(0.0, mag - prev_mag).sum())
-        prev_mag = mag
-    fps_o = sr / hop_o
-    bpm = 120.0
-    if len(flux) > 40:
-        f_zm = flux - flux.mean()
-        ac = np.correlate(f_zm, f_zm, mode="full")[len(f_zm) - 1 :]
-        lo_lag = max(2, int(round(fps_o * 60.0 / 170.0)))
-        hi_lag = min(len(ac) - 1, int(round(fps_o * 60.0 / 85.0)))
-        if hi_lag > lo_lag:
-            best_lag = lo_lag + int(np.argmax(ac[lo_lag:hi_lag]))
-            bpm = float(60.0 * fps_o / best_lag)
+    # Cap analysis window to ~24 seconds for speed & musical focus
+    pcm = pcm[: min(len(pcm), sr * 24)]
 
-    step_sec = (60.0 / bpm) / 4.0  # 16th-note grid!
-    step_samples = max(512, int(round(step_sec * sr)))
-    n_steps = min(max_steps, max(16, len(pcm) // step_samples))
-
-    # Precompute log-frequency bins mapped to the 64 NES notes
+    # 1. STFT + Harmonic-Percussive Source Separation (HPSS)
     fft_n = 4096
-    freqs_fft = np.fft.rfftfreq(fft_n, 1.0 / sr)
-    win4 = np.hanning(fft_n).astype(np.float32)
-    # Harmonic Product Spectrum helper for robust fundamental pitch estimation
-    def hps_score(mag: np.ndarray) -> np.ndarray:
-        h2 = mag[::2]
-        h3 = mag[::3]
-        L = len(h3)
-        return mag[:L] * h2[:L] * h3[:L]
-
-    p1 = [None] * n_steps
-    p2 = [None] * n_steps
-    tri = [None] * n_steps
-    drums = [0] * n_steps
-
-    rms_vals = np.zeros(n_steps, dtype=np.float32)
-    hi_energy = np.zeros(n_steps, dtype=np.float32)
-    lo_energy = np.zeros(n_steps, dtype=np.float32)
-
-    for s in range(n_steps):
-        center = s * step_samples + step_samples // 2
-        a = max(0, center - fft_n // 2)
-        seg = pcm[a : a + fft_n]
+    hop = 512
+    n_frames = max(1, (len(pcm) - fft_n) // hop + 1)
+    win = np.hanning(fft_n).astype(np.float32)
+    spec = np.zeros((n_frames, fft_n // 2 + 1), dtype=np.float32)
+    for i in range(n_frames):
+        seg = pcm[i * hop : i * hop + fft_n]
         if len(seg) < fft_n:
             seg = np.pad(seg, (0, fft_n - len(seg)))
-        rms = float(np.sqrt(np.mean(seg ** 2)))
-        rms_vals[s] = rms
-        if rms < 0.025:
-            continue
-        mag = np.abs(np.fft.rfft(seg * win4))
-        hps = hps_score(mag)
-        hps_f = freqs_fft[: len(hps)]
+        spec[i] = np.abs(np.fft.rfft(seg * win))
 
-        # Energy bands for drums
-        hi_energy[s] = float(mag[(freqs_fft >= 2800) & (freqs_fft <= 8500)].mean())
-        lo_energy[s] = float(mag[(freqs_fft >= 45) & (freqs_fft <= 140)].mean())
+    # Median filter across time (axis=0) -> harmonic; across freq (axis=1) -> percussive
+    harm_m = median_filter(spec, size=(15, 1))
+    perc_m = median_filter(spec, size=(1, 15))
+    denom = harm_m + perc_m + 1e-9
+    H_spec = spec * (harm_m / denom)
+    P_spec = spec * (perc_m / denom)
 
-        # Lead melody (Pulse 1): 210 Hz .. 1650 Hz
-        m_lead = (hps_f >= 210.0) & (hps_f <= 1650.0)
-        if m_lead.any():
-            sub = hps[m_lead]
-            if float(sub.max()) > float(np.median(sub)) * 4.5:
-                f_lead = float(hps_f[m_lead][int(np.argmax(sub))])
-                n1 = int(np.argmin(np.abs(np.log2(nes_freqs / f_lead))))
-                p1[s] = max(12, min(60, n1))
-                # Harmony (Pulse 2): find strongest distinct peak >= 2 semitones away in 170..1150 Hz
-                m_harm = (hps_f >= 170.0) & (hps_f <= 1150.0) & (np.abs(np.log2(np.maximum(hps_f, 1.0) / f_lead)) > 0.16)
-                if m_harm.any():
-                    sub2 = hps[m_harm]
-                    if float(sub2.max()) > float(sub.max()) * 0.28:
-                        f_h = float(hps_f[m_harm][int(np.argmax(sub2))])
-                        n2 = int(np.argmin(np.abs(np.log2(nes_freqs / f_h))))
-                        if abs(n2 - p1[s]) >= 2:
-                            p2[s] = max(10, min(56, n2))
+    # 2. Tempo estimation (or exact user BPM) + beat-phase alignment from percussive onset flux
+    fps = sr / hop
+    flux = np.maximum(0.0, np.diff(P_spec, axis=0, prepend=P_spec[:1])).sum(axis=1)
+    if bpm_override:
+        bpm = float(max(75, min(185, bpm_override)))
+    else:
+        bpm = 120.0
+        if len(flux) > 60:
+            f_zm = flux - flux.mean()
+            ac = np.correlate(f_zm, f_zm, mode="full")[len(f_zm) - 1 :]
+            lo_lag = max(2, int(round(fps * 60.0 / 172.0)))
+            hi_lag = min(len(ac) - 1, int(round(fps * 60.0 / 82.0)))
+            if hi_lag > lo_lag:
+                # Favor tempos near 105..145 BPM gently to avoid half/double-time errors
+                lags = np.arange(lo_lag, hi_lag)
+                cand_bpms = 60.0 * fps / lags
+                prior = np.exp(-0.5 * ((cand_bpms - 122.0) / 35.0) ** 2)
+                scores = ac[lo_lag:hi_lag] * (0.7 + 0.3 * prior)
+                best_lag = lo_lag + int(np.argmax(scores))
+                bpm = float(60.0 * fps / best_lag)
 
-        # Bassline (Triangle, plays 1 octave below period table -> target f*2 in period table!): 55..245 Hz
-        m_bass = (hps_f >= 55.0) & (hps_f <= 245.0)
-        if m_bass.any():
-            sub_b = hps[m_bass]
-            if float(sub_b.max()) > float(np.median(sub_b)) * 3.5:
-                f_b = float(hps_f[m_bass][int(np.argmax(sub_b))])
-                nb = int(np.argmin(np.abs(np.log2(nes_freqs / (f_b * 2.0)))))
-                tri[s] = max(4, min(38, nb))
+    step_frames = (60.0 / bpm / 4.0) * fps  # 16th-note step in STFT frames
+    # Find optimal beat phase offset (0..step_frames*4) maximizing onset alignment on downbeats
+    best_phase = 0.0
+    if len(flux) > int(step_frames * 16):
+        best_sc = -1.0
+        for ph in np.linspace(0.0, step_frames * 4.0, 24, endpoint=False):
+            idxs = np.round(ph + np.arange(0, int((len(flux) - ph) / (step_frames * 4.0))) * step_frames * 4.0).astype(int)
+            idxs = idxs[(idxs >= 0) & (idxs < len(flux))]
+            sc = float(flux[idxs].sum()) if len(idxs) else 0.0
+            if sc > best_sc:
+                best_sc = sc
+                best_phase = float(ph)
 
-    # Median-smooth single-step pitch glitches on p1, p2, tri
-    def smooth_seq(seq):
-        out = list(seq)
-        for i in range(1, len(seq) - 1):
-            if seq[i - 1] is not None and seq[i - 1] == seq[i + 1] and seq[i] != seq[i - 1]:
-                out[i] = seq[i - 1]
-        return out
+    n_steps = min(max_steps, max(16, int((n_frames - best_phase) / max(1.0, step_frames))))
+    freqs_fft = np.fft.rfftfreq(fft_n, 1.0 / sr)
+    df = sr / fft_n
 
-    p1 = smooth_seq(p1)
-    p2 = smooth_seq(p2)
-    tri = smooth_seq(tri)
+    # 3. Build 64-note NES harmonic salience matrices for Lead (Pulse) and Bass (Triangle = 1 oct below!)
+    def build_salience(freq_list: np.ndarray, harmonics: list[tuple[int, float]]) -> np.ndarray:
+        S = np.zeros((n_steps, len(freq_list)), dtype=np.float32)
+        # Precompute bin ranges for each note & harmonic
+        bin_map = []
+        for k, f0 in enumerate(freq_list):
+            pts = []
+            for h_num, w in harmonics:
+                fh = f0 * h_num
+                if 40.0 <= fh <= sr * 0.45:
+                    b = int(round(fh / df))
+                    lo = max(1, b - 1)
+                    hi = min(len(freqs_fft) - 1, b + 1)
+                    pts.append((lo, hi + 1, w))
+            bin_map.append(pts)
+        for s in range(n_steps):
+            f0_i = int(round(best_phase + s * step_frames))
+            f1_i = min(n_frames, max(f0_i + 1, int(round(best_phase + (s + 1) * step_frames))))
+            if f0_i >= n_frames:
+                break
+            h_avg = H_spec[f0_i:f1_i].mean(axis=0)
+            for k, pts in enumerate(bin_map):
+                val = 0.0
+                for lo, hi, w in pts:
+                    val += w * float(h_avg[lo:hi].max())
+                S[s, k] = val
+        return S
 
-    # Drum hits from sudden low/high energy transients
-    lo_thr = float(np.percentile(lo_energy, 72)) if n_steps else 1.0
-    hi_thr = float(np.percentile(hi_energy, 70)) if n_steps else 1.0
+    S_lead = build_salience(nes_freqs, [(1, 1.0), (2, 0.58), (3, 0.34), (4, 0.18)])
+    # Triangle plays 1 octave below period table -> its acoustic fundamental is nes_freqs / 2!
+    S_bass = build_salience(nes_freqs * 0.5, [(1, 1.0), (2, 0.65), (3, 0.30)])
+
+    # 4. Dominant Musical Key Detection (Krumhansl-Schmuckler 24 major/minor profiles)
+    # Map each NES note index -> pitch class (0..11, where C=0)
+    midi_notes = np.round(69.0 + 12.0 * np.log2(np.maximum(nes_freqs, 1.0) / 440.0)).astype(int)
+    pitch_classes = midi_notes % 12
+    chroma = np.zeros(12, dtype=np.float32)
+    for k in range(12, 58):
+        chroma[pitch_classes[k]] += float(S_lead[:, k].sum())
+    for k in range(6, 36):
+        chroma[pitch_classes[k]] += 0.8 * float(S_bass[:, k].sum())
+
+    maj_prof = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88], dtype=np.float32)
+    min_prof = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17], dtype=np.float32)
+    maj_scale = {0, 2, 4, 5, 7, 9, 11}
+    min_scale = {0, 2, 3, 5, 7, 8, 10}
+    best_corr = -1e9
+    best_scale = set(range(12))
+    if float(chroma.sum()) > 1e-6:
+        c_norm = chroma - chroma.mean()
+        for root in range(12):
+            for prof, sc_set in ((maj_prof, maj_scale), (min_prof, min_scale)):
+                p_rot = np.roll(prof, root)
+                p_norm = p_rot - p_rot.mean()
+                corr = float(np.dot(c_norm, p_norm) / (np.linalg.norm(c_norm) * np.linalg.norm(p_norm) + 1e-9))
+                if corr > best_corr:
+                    best_corr = corr
+                    best_scale = {(root + iv) % 12 for iv in sc_set}
+
+    # Apply gentle in-key weight (1.28x in-key, 0.72x out-of-key) to suppress off-key noise
+    key_w = np.array([1.28 if pc in best_scale else 0.72 for pc in pitch_classes], dtype=np.float32)
+    S_lead *= key_w[None, :]
+    S_bass *= key_w[None, :]
+
+    # 5. Viterbi Dynamic Programming for smooth, singable Lead (Pulse 1) & steady Bass (Triangle)
+    def viterbi_track(S: np.ndarray, lo_n: int, hi_n: int, stay_bonus: float, jump_pen: float, rest_ratio: float):
+        sub = S[:, lo_n:hi_n]
+        K = hi_n - lo_n
+        # State K = rest
+        global_med = float(np.median(sub[sub > 0])) if np.any(sub > 0) else 1.0
+        rest_score = global_med * rest_ratio
+        dp = np.full((n_steps, K + 1), -1e9, dtype=np.float32)
+        bt = np.zeros((n_steps, K + 1), dtype=np.int32)
+        # Normalize each step gently while preserving silence
+        dp[0, :K] = sub[0]
+        dp[0, K] = rest_score
+        for s in range(1, n_steps):
+            prev = dp[s - 1]
+            # Transitions into note k
+            for k in range(K):
+                # Distance penalty from previous note
+                dists = np.abs(np.arange(K) - k).astype(np.float32)
+                trans = prev[:K] - jump_pen * np.minimum(dists, 14.0) * global_med
+                trans[k] += stay_bonus * global_med
+                from_rest = prev[K] - 0.15 * global_med
+                best_k = int(np.argmax(trans))
+                if from_rest > trans[best_k]:
+                    dp[s, k] = from_rest + sub[s, k]
+                    bt[s, k] = K
+                else:
+                    dp[s, k] = trans[best_k] + sub[s, k]
+                    bt[s, k] = best_k
+            # Transition into rest
+            best_prev = int(np.argmax(prev))
+            dp[s, K] = prev[best_prev] + rest_score
+            bt[s, K] = best_prev
+        path = [None] * n_steps
+        cur = int(np.argmax(dp[-1]))
+        for s in range(n_steps - 1, -1, -1):
+            path[s] = None if cur == K else (lo_n + cur)
+            cur = int(bt[s, cur])
+        return path
+
+    # Lead in C4..E6 (indices 22..56), Bass in E2..E4 (indices 8..34)
+    p1 = viterbi_track(S_lead, 22, 56, stay_bonus=0.55, jump_pen=0.09, rest_ratio=1.55)
+    tri = viterbi_track(S_bass, 8, 34, stay_bonus=0.85, jump_pen=0.12, rest_ratio=1.65)
+
+    # 6. Consonant Pulse 2 Harmony (3rds, 4ths, 5ths, 6ths, octaves below p1)
+    consonant = {3, 4, 5, 7, 8, 9, 12}
+    p2 = [None] * n_steps
     for s in range(n_steps):
-        prev_lo = lo_energy[s - 1] if s > 0 else 0.0
-        prev_hi = hi_energy[s - 1] if s > 0 else 0.0
-        if lo_energy[s] > max(lo_thr, prev_lo * 1.25) and lo_energy[s] > 0.5:
+        if p1[s] is None:
+            continue
+        best_n2, best_v = None, 0.0
+        lead_v = float(S_lead[s, p1[s]])
+        for cand in range(max(14, p1[s] - 12), p1[s] - 2):
+            iv = p1[s] - cand
+            if iv in consonant and pitch_classes[cand] in best_scale:
+                v = float(S_lead[s, cand])
+                if v > best_v and v > lead_v * 0.32:
+                    best_v = v
+                    best_n2 = cand
+        p2[s] = best_n2
+
+    # Smooth single-step micro-glitches on harmony
+    for s in range(1, n_steps - 1):
+        if p2[s - 1] == p2[s + 1] and p2[s] != p2[s - 1]:
+            p2[s] = p2[s - 1]
+
+    # 7. Clean Percussive Drums from P_spec (Kick on low 45..135Hz, Snare/Hi-Hat on 2500..8500Hz)
+    drums = [0] * n_steps
+    lo_mask = (freqs_fft >= 45.0) & (freqs_fft <= 135.0)
+    hi_mask = (freqs_fft >= 2500.0) & (freqs_fft <= 8500.0)
+    lo_e = np.zeros(n_steps, dtype=np.float32)
+    hi_e = np.zeros(n_steps, dtype=np.float32)
+    for s in range(n_steps):
+        f0_i = int(round(best_phase + s * step_frames))
+        f1_i = min(n_frames, max(f0_i + 1, int(round(best_phase + (s + 1) * step_frames))))
+        if f0_i < n_frames:
+            p_avg = P_spec[f0_i:f1_i].mean(axis=0)
+            lo_e[s] = float(p_avg[lo_mask].mean())
+            hi_e[s] = float(p_avg[hi_mask].mean())
+    lo_thr = float(np.percentile(lo_e, 74)) if n_steps else 1.0
+    hi_thr = float(np.percentile(hi_e, 72)) if n_steps else 1.0
+    for s in range(n_steps):
+        if lo_e[s] > max(lo_thr, (lo_e[s - 1] if s > 0 else 0.0) * 1.15) and lo_e[s] > 0.2:
             drums[s] = 3  # kick
-        elif hi_energy[s] > max(hi_thr, prev_hi * 1.30) and hi_energy[s] > 0.25:
-            drums[s] = 2 if (s % 4 == 2) else 1  # snare / hi-hat
+        elif hi_e[s] > max(hi_thr, (hi_e[s - 1] if s > 0 else 0.0) * 1.2) and hi_e[s] > 0.12:
+            drums[s] = 2 if (s % 4 == 2) else 1  # snare on backbeat / hi-hat
 
     return p1, p2, tri, drums, int(round(bpm))
 
@@ -724,7 +830,7 @@ def convert_audio_to_nes_track(
         p1, p2, tri, drums, est_bpm = _parse_midi_to_4ch(audio_bytes, nes_freqs)
     else:
         pcm = _decode_audio_to_mono_pcm(audio_bytes, filename)
-        p1, p2, tri, drums, est_bpm = _transcribe_pcm_to_4ch(pcm, 22050, nes_freqs)
+        p1, p2, tri, drums, est_bpm = _transcribe_pcm_to_4ch(pcm, 22050, nes_freqs, bpm_override=bpm_override)
 
     bpm = int(bpm_override) if bpm_override else max(80, min(175, est_bpm))
     # 16th-note step rate = bpm * 4 / 60 steps/sec. With ticks_per_step = 4, tick rate = bpm * 16 / 60.
@@ -738,9 +844,10 @@ def convert_audio_to_nes_track(
     hdr_size = 14
 
     def pack_for_length(L: int) -> bytes:
-        h0 = bytes([0xD8, 0x00, 0xCC, tempo_byte, 0xCD, 0x97, 0x8A, 0xDB, 0x0C, 0x28, 0xC8, 0xC4, 0x31, 0xC7, 0xF0])
-        h1 = bytes([0xD8, 0x00, 0xCD, 0x97, 0x8A, 0xDB, 0x0C, 0x28, 0xC8, 0xC4, 0x71, 0xC7, 0xE0])
-        h2 = bytes([0xD8, 0x00, 0xC7, 0xC0])
+        # Authentic Technōs BGM 02 punchy envelopes ($CD 6C 8A), clean duty contrast (50% lead $B1, 25% harmony $71), crisp articulation ($C7 C8 / $C7 B4)
+        h0 = bytes([0xD8, 0x00, 0xCC, tempo_byte, 0xCD, 0x6C, 0x8A, 0xC4, 0xB1, 0xC7, 0xC8])
+        h1 = bytes([0xD8, 0x00, 0xCD, 0x6C, 0x8A, 0xC4, 0x71, 0xC7, 0xB4])
+        h2 = bytes([0xD8, 0x00, 0xC7, 0xB4])
         h3 = bytes([0xCD, 0x1D, 0x8B, 0xC4, 0x37])
 
         c0_cpu = base_cpu + hdr_size

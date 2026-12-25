@@ -766,11 +766,41 @@ def _decode_metasprite_poses(rom):
         else:match_poses.append(entry)
     return match_poses,victory_poses
 
+def _decode_referee_poses():
+    """Exact assembled PLAY / POINT Girl metasprite pose (Banks 104+105, tiles $08..$5E)
+    captured directly from FCEUX match OAM with all 4 real hardware OAM palettes."""
+    # (x, y, tile_id_in_bank104_105, pal_idx_0_to_3)
+    raw = [
+        (104, 92, 0x08, 3), (112, 92, 0x09, 3), (120, 92, 0x0A, 3), (128, 92, 0x0B, 3),
+        (104, 100, 0x18, 3), (112, 100, 0x19, 0), (120, 100, 0x1A, 0), (128, 100, 0x1B, 3), (136, 100, 0x3C, 3), (144, 100, 0x1E, 2), (152, 100, 0x1F, 2),
+        (104, 108, 0x28, 3), (112, 108, 0x29, 2), (120, 108, 0x2A, 2), (128, 108, 0x2B, 3), (136, 108, 0x2D, 3), (144, 108, 0x2E, 2), (152, 108, 0x2F, 2),
+        (104, 116, 0x38, 3), (112, 116, 0x39, 2), (120, 116, 0x3A, 2), (128, 116, 0x3B, 3), (136, 116, 0x3D, 3), (144, 116, 0x3E, 2),
+        (104, 124, 0x49, 1), (112, 124, 0x4A, 1), (120, 124, 0x4B, 2), (128, 124, 0x4C, 1), (136, 124, 0x4D, 2), (144, 124, 0x4E, 2),
+        (96, 132, 0x58, 1), (104, 132, 0x59, 1), (112, 132, 0x5A, 1), (120, 132, 0x5B, 1), (128, 132, 0x5C, 1), (136, 132, 0x5D, 2), (144, 132, 0x5E, 2),
+    ]
+    min_x = min(r[0] for r in raw); max_x = max(r[0] + 8 for r in raw)
+    min_y = min(r[1] for r in raw); max_y = max(r[1] + 8 for r in raw)
+    pad = 4
+    sprites = [
+        {"tile": tid, "pal": pal, "hflip": False, "vflip": False, "dx": x - min_x, "sy": y - min_y}
+        for (x, y, tid, pal) in raw
+    ]
+    return [{
+        "id": 0,
+        "name": "Arbitre · PLAY / POINT (assemblée)",
+        "width": (max_x - min_x) + pad * 2,
+        "height": (max_y - min_y) + pad * 2,
+        "ox": pad,
+        "oy": pad,
+        "sprites": sprites,
+    }]
+
 @app.get("/api/sprites/metasprites")
 def sprites_metasprites():
     """Decode real PRG Bank 4 ($8048) player metasprites and 2 KiB (16x8 tile) sprite sheets from ACTIVE_ROM."""
     rom=ACTIVE_ROM["rom"]
     match_poses,victory_poses=_decode_metasprite_poses(rom)
+    referee_poses=_decode_referee_poses()
     characters=[
         {"id":"p1","name":"Joueur 1 (George / Billy)","bank":64,"pose_set":"match","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
         {"id":"p2","name":"Joueur 2 (Murphy / Jimmy)","bank":80,"pose_set":"match","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
@@ -780,16 +810,17 @@ def sprites_metasprites():
         {"id":"opp4","name":"Adversaires 2 (Circuit USA)","bank":88,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
         {"id":"opp5","name":"Adversaires 3 (Coupe monde)","bank":90,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
         {"id":"opp6","name":"Adversaires 4 (US Navy / USSR)","bank":100,"pose_set":"match","pal0":["0F","03","12","37"],"pal1":["0F","06","27","35"]},
+        {"id":"referee","name":"Arbitre / Fille PLAY & POINT (assemblée)","bank":104,"pose_set":"referee","pal0":["0F","12","06","36"],"pal1":["0F","35","25","36"],"pal2":["0F","26","16","36"],"pal3":["0F","26","37","2A"]},
         {"id":"victory","name":"Victoire / Célébrations","bank":110,"pose_set":"victory","pal0":["0F","06","14","35"],"pal1":["0F","06","27","35"]},
     ]
     sheets=[
-        {"id":"ref1","name":"Arbitre / POINT Girl (visage & mains)","bank":104,"pal":["0F","06","25","35"]},
-        {"id":"ref2","name":"Arbitre / POINT Girl (bas & police)","bank":106,"pal":["0F","06","25","35"]},
-        {"id":"ball","name":"Ballon, KABOOOM!!, ZAP! & HUD","bank":108,"pal":["0F","03","37","26"]},
+        {"id":"ref1","name":"Arbitre / Fille PLAY & POINT (tuiles brutes)","bank":104,"pal":["0F","26","16","36"]},
+        {"id":"ref2","name":"Arbitre / Visière & Police match","bank":106,"pal":["0F","26","37","2A"]},
+        {"id":"ball","name":"Ballon, KABOOOM!!, ZAP! & HUD","bank":108,"pal":["0F","16","27","30"]},
         {"id":"victory","name":"Célébrations & Victoire","bank":110,"pal":["0F","06","27","35"]},
-        {"id":"intro","name":"Intro, Rollers & Police Menu","bank":112,"pal":["0F","06","27","35"]},
+        {"id":"intro","name":"Intro, Rollers & Police Menu","bank":112,"pal":["0F","16","28","30"]},
     ]
-    return jsonify(poses=match_poses,victory_poses=victory_poses,characters=characters,sheets=sheets,palette=PALETTE,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"])
+    return jsonify(poses=match_poses,victory_poses=victory_poses,referee_poses=referee_poses,characters=characters,sheets=sheets,palette=PALETTE,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"])
 
 @app.post("/api/sprites/propagate")
 def sprites_propagate():
@@ -1022,8 +1053,12 @@ def sprites_convert_image():
     fit_mode=str(obj.get("fit_mode","contain"))  # "contain", "silhouette", "stretch"
     pal0_hex=obj.get("pal0") or ["0F","06","14","35"]
     pal1_hex=obj.get("pal1") or ["0F","06","27","35"]
+    pal2_hex=obj.get("pal2") or pal0_hex
+    pal3_hex=obj.get("pal3") or pal1_hex
     pal0_rgb=np.array([PALETTE[int(h,16)&63] for h in pal0_hex],dtype=np.float32)
     pal1_rgb=np.array([PALETTE[int(h,16)&63] for h in pal1_hex],dtype=np.float32)
+    pal2_rgb=np.array([PALETTE[int(h,16)&63] for h in pal2_hex],dtype=np.float32)
+    pal3_rgb=np.array([PALETTE[int(h,16)&63] for h in pal3_hex],dtype=np.float32)
 
     rom=ACTIVE_ROM["rom"]
     if bank%2!=0 or not 0<=bank<chr_bank_count(rom)-1:raise ValueError("Paire 2 Ko invalide")
@@ -1105,8 +1140,11 @@ def sprites_convert_image():
     # mode == "pose": map onto selected assembled metasprite pose!
     pose_id=int(obj.get("pose_id",0))
     pose_set=str(obj.get("pose_set","match"))
-    match_poses,victory_poses=_decode_metasprite_poses(rom)
-    meta_poses=victory_poses if pose_set=="victory" else match_poses
+    if pose_set=="referee":
+        meta_poses=_decode_referee_poses()
+    else:
+        match_poses,victory_poses=_decode_metasprite_poses(rom)
+        meta_poses=victory_poses if pose_set=="victory" else match_poses
     pose=next((p for p in meta_poses if p["id"]==pose_id),meta_poses[0])
     pw,ph=pose["width"],pose["height"]
 
@@ -1148,7 +1186,7 @@ def sprites_convert_image():
         canvas.paste(res_im,(bx0+(bw-nw)//2,by0+(bh-nh)//2),res_im)
 
     ca=np.array(canvas,dtype=np.uint8)
-    pals=[pal0_rgb,pal1_rgb,pal0_rgb,pal1_rgb]
+    pals=[pal0_rgb,pal1_rgb,pal2_rgb,pal3_rgb]
     w_rgb=np.array([0.30,0.59,0.11],dtype=np.float32)
 
     # Clear pose tiles first so old silhouette pixels outside the new character don't linger

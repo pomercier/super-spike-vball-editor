@@ -51,16 +51,49 @@ function home(){
  main.append(panel("ROM actuellement affichée dans l'éditeur",E("p","",cat.is_original?"ROM source : original.nes (128 Kio PRG + 128 Kio CHR)":"ROM modifiée active : "+cat.rom_name+" ("+cat.chr_bank_count+" banques CHR · "+(activeStages.length?"MMC3 4-Bandes actif sur : "+activeStages.join(", "):"format standard")+")"),E("p","digest","ROM active : "+cat.rom_sha),romTools,E("p","hint","Tous les ateliers (terrains, palettes, écrans, noms, sprites, CHR, PRG et Infos ROM) lisent désormais directement cette ROM.")));
 }
 function teams(){
- main.append(title("Équipes et noms","Modifier les duos, les adversaires, les affiliations et les abréviations. Les noms utilisent les caractères et dimensions prouvés du jeu."));
- let q=E("input");q.placeholder="Filtrer les noms…";let l=E("div","list"),a=E("div","list");
+ main.append(title("Équipes, noms et villes du Québec","Modifier les duos, les adversaires et les 50 villes du Québec liées à la carte de sélection (noms jusqu'à 14 caractères avec accents É È Î Ô et abréviations 2 lettres pour l'écran Victoire)."));
+ let q=E("input");q.placeholder="Filtrer les noms ou villes (ex: MONTRÉAL, QUÉBEC, THETFORD…)";let l=E("div","list"),a=E("div","list");
+ const ensureQc=()=>{
+  if(project.quebec_map&&Array.isArray(project.quebec_map.cities)&&project.quebec_map.cities.length===50) return project.quebec_map;
+  const qp=cat.quebec_preset;
+  if(!qp) return null;
+  return {
+    enabled:true,
+    title:qp.default_title||"CHOIX DE RÉGION",
+    default_1p:qp.active_in_rom?qp.rom_default_1p:qp.default_1p,
+    default_2p:qp.active_in_rom?qp.rom_default_2p:qp.default_2p,
+    cities:clone(qp.active_in_rom?qp.rom_cities:qp.default_cities),
+  };
+ };
  function redraw(){let filter=q.value.toUpperCase();l.replaceChildren();a.replaceChildren();
  for(let t of cat.teams.filter(t=>t.name.includes(filter)||t.id.toUpperCase().includes(filter))){
   let cur=project.teams[t.id]||{},n=input(cur.name??t.name,v=>set("teams",t.id,"name",v.toUpperCase())),abbr=t.abbreviation===null?E("span","hint","—"):input(cur.abbr??t.abbreviation,v=>set("teams",t.id,"abbr",v.toUpperCase()),3);
   l.append(add(E("div","team-row"),add(E("div"),E("b","",t.name),E("div","hint",t.category==="playable"?"Limites: "+t.limits.join(" / ")+" · conserver /":"Largeur: "+t.limits[0]+" colonnes")),n,abbr));
  }
- for(let t of cat.affiliations.filter(t=>t.name.includes(filter)||t.abbr.includes(filter))){
-  let cur=project.affiliations[t.id]||{};a.append(add(E("div","team-row"),E("b","",t.name),input(cur.name??t.name,v=>set("affiliations",t.id,"name",v.toUpperCase()),14),input(cur.abbr??t.abbr,v=>set("affiliations",t.id,"abbr",v.toUpperCase()),2)))
- }};q.oninput=redraw;main.append(field("Filtre",q),panel("Duos et Coupe du monde",l),panel("Affiliations d'États — circuit américain lié",a));redraw()
+ const qc=ensureQc();
+ if(qc){
+  for(const c of qc.cities){
+   if(filter&&!c.name.toUpperCase().includes(filter)&&!c.abbr.toUpperCase().includes(filter)) continue;
+   const defTag=(c.index===qc.default_1p?" · 1P par défaut":(c.index===qc.default_2p?" · 2P par défaut":""));
+   a.append(add(E("div","team-row"),
+    add(E("div"),E("b","",String(c.index+1).padStart(2,"0")+" · "+c.name),E("div","hint","Pin ("+c.x+", "+c.y+")"+defTag)),
+    input(c.name,v=>{
+     const next=clone(ensureQc()); next.enabled=true; next.cities[c.index].name=v.toUpperCase();
+     edit(p=>{p.quebec_map=next;}); status("Ville #"+(c.index+1)+" renommée en « "+v.toUpperCase()+" » (synchronisée avec la carte du Québec).","ok");
+    },14),
+    input(c.abbr,v=>{
+     const next=clone(ensureQc()); next.enabled=true; next.cities[c.index].abbr=v.toUpperCase().replace(/[^A-Z]/g,"").slice(0,2);
+     edit(p=>{p.quebec_map=next;}); status("Abréviation de "+next.cities[c.index].name+" mise à jour.","ok");
+    },2)
+   ));
+  }
+ }else{
+  for(let t of cat.affiliations.filter(t=>t.name.includes(filter)||t.abbr.includes(filter))){
+   let cur=project.affiliations[t.id]||{};a.append(add(E("div","team-row"),E("b","",t.name),input(cur.name??t.name,v=>set("affiliations",t.id,"name",v.toUpperCase()),14),input(cur.abbr??t.abbr,v=>set("affiliations",t.id,"abbr",v.toUpperCase()),2)))
+  }
+ }};q.oninput=redraw;
+ const syncNote=E("p","hint","Toutes les modifications ici sont directement synchronisées avec l'atelier « 3. Carte & écrans » (Carte du Québec et positions des 50 pins).");
+ main.append(field("Filtre",q),panel("Duos et Coupe du monde",l),panel("Villes du Québec — 50 emplacements liés à la carte",syncNote,a));redraw()
 }
 function makePalette(data,safe,change){
  let root=E("div","palette");
@@ -76,6 +109,7 @@ async function resourcePage(kind){
  main.append(field("Ressource",chooser),summary);
 
  // --- PATCH INTÉGRÉ CARTE DU QUÉBEC & 50 VILLES (MODIFIABLE) ---
+ let qcLiveCanvas=null, qcLiveActive=false;
  if(kind==="screen"&&id==="map"&&cat.quebec_preset){
   const qp=cat.quebec_preset;
   const makeDefaultQc=()=>({
@@ -85,14 +119,17 @@ async function resourcePage(kind){
     default_2p:qp.active_in_rom?qp.rom_default_2p:qp.default_2p,
     cities:clone(qp.active_in_rom?qp.rom_cities:qp.default_cities),
   });
-  let qcState=project.quebec_map?clone(project.quebec_map):{...makeDefaultQc(),enabled:!!qp.active_in_rom};
+  let qcState=project.quebec_map?clone(project.quebec_map):makeDefaultQc();
+  qcLiveActive=!!qcState.enabled;
   let qcSelIdx=qcState.default_1p??26;
   let qcFilter="";
   let qcBaseImg=null;
   const qcCanvas=E("canvas","qc-map-canvas"); qcCanvas.width=256; qcCanvas.height=240;
+  qcLiveCanvas=qcCanvas;
   const qcInfo=E("div","hint","");
   const qcList=E("div","qc-city-list");
   const commitQc=(refreshAll=false)=>{
+    qcLiveActive=!!qcState.enabled;
     edit(p=>{p.quebec_map=clone(qcState);}, refreshAll);
   };
   const drawQcMap=()=>{
@@ -120,7 +157,8 @@ async function resourcePage(kind){
       ctx.stroke();
     }
     const selC=qcState.cities[qcSelIdx];
-    qcInfo.textContent=(qcState.enabled?"✅ Patch Québec ACTIF":"⬜ Patch Québec inactif (coche la case ou clique une ville)")+" · Ville sélectionnée : #"+String(qcSelIdx+1).padStart(2,"0")+" "+selC.name+" ("+selC.abbr+") à X="+selC.x+", Y="+selC.y+" — Clique sur la carte pour déplacer son pin.";
+    qcInfo.textContent=(qcState.enabled?"✅ Patch Québec ACTIF":"⬜ Patch Québec inactif")+" · Ville sélectionnée : #"+String(qcSelIdx+1).padStart(2,"0")+" "+selC.name+" ("+selC.abbr+") à X="+selC.x+", Y="+selC.y+" — Clique sur la carte pour déplacer son pin.";
+    if(typeof refresh==="function") refresh();
   };
   img("/api/quebec/base-map").then(im=>{if(seq!==viewSeq)return;qcBaseImg=im;drawQcMap();}).catch(()=>{});
 
@@ -211,19 +249,19 @@ async function resourcePage(kind){
  let refURL="/api/resource/"+kind+"/"+id+"/ref",maskURL="/api/resource/"+kind+"/"+id+"/mask",image_kind=cur.image_kind||(kind==="stage"?"panorama":"photo");
  let out=E("div","result-text","Référence originale · la prévisualisation compilée montre le rendu PPU réel (tuiles/palette/attributs NES)");
  let view=panel("PARTIE 1 — Aperçu NES (ce que la console affichera)",box);
- let refresh=()=>{if(seq!==viewSeq)return;canvas.width=camera?256:width;canvas.height=height;ctx.imageSmoothingEnabled=false;let x=camera?scroll:0;let image=preview||source;if(image)ctx.drawImage(image,x,0,canvas.width,height,0,0,canvas.width,height);
+ let refresh=()=>{if(seq!==viewSeq)return;canvas.width=camera?256:width;canvas.height=height;ctx.imageSmoothingEnabled=false;let x=camera?scroll:0;let image=(id==="map"&&qcLiveActive&&qcLiveCanvas&&!preview)?qcLiveCanvas:(preview||source);if(image)ctx.drawImage(image,x,0,canvas.width,height,0,0,canvas.width,height);
   if(overlay&&!preview)ctx.drawImage(overlay,x,0,canvas.width,height,0,0,canvas.width,height);
   if(showMask&&mask){let mc=E("canvas");mc.width=width;mc.height=height;let m=mc.getContext("2d");m.drawImage(mask,0,0);let im=m.getImageData(x,0,canvas.width,height);for(let i=0;i<im.data.length;i+=4){let a=im.data[i]===255?0:80;im.data[i]=185;im.data[i+1]=28;im.data[i+2]=46;im.data[i+3]=a}let t=E("canvas");t.width=canvas.width;t.height=height;t.getContext("2d").putImageData(im,0,0);ctx.drawImage(t,0,0)}
   if(grid){ctx.strokeStyle="#78e8e8aa";ctx.lineWidth=.35;for(let k=-(x%8);k<canvas.width;k+=8){ctx.beginPath();ctx.moveTo(k,0);ctx.lineTo(k,height);ctx.stroke()}for(let y=0;y<height;y+=8){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke()}}
   if(attrGrid){ctx.strokeStyle="#ffcc6688";ctx.lineWidth=.6;for(let k=-(x%16);k<canvas.width;k+=16){ctx.beginPath();ctx.moveTo(k,0);ctx.lineTo(k,height);ctx.stroke()}for(let y=0;y<height;y+=16){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(canvas.width,y);ctx.stroke()}}
-  if(id==="map"&&mark){ctx.strokeStyle="#f9ffbf";ctx.lineWidth=.8;for(let pos of Object.values(cat.cursor_positions)){ctx.beginPath();ctx.arc(pos.x+4,pos.y+4,2.6,0,2*Math.PI);ctx.stroke()}}
+  if(id==="map"&&mark&&!qcLiveActive){ctx.strokeStyle="#f9ffbf";ctx.lineWidth=.8;for(let pos of Object.values(cat.cursor_positions)){ctx.beginPath();ctx.arc(pos.x+4,pos.y+4,2.6,0,2*Math.PI);ctx.stroke()}}
   canvas.style.width = nes1x ? (canvas.width+"px") : "";
   canvas.style.height = nes1x ? (canvas.height+"px") : "";
  };
  let mark=false,attrGrid=false,nes1x=false;
  let vt=add(E("div","view-tools"),checkbox("Masque protégé",false,v=>{showMask=v;refresh()}),checkbox("Grille 8×8",false,v=>{grid=v;refresh()}),checkbox("Attributs 16×16 (PPU)",false,v=>{attrGrid=v;refresh()}),checkbox("NES 1:1",false,v=>{nes1x=v;refresh()}));
  if(kind==="stage"){let r=E("input");r.type="range";r.min=0;r.max=136;r.value=72;r.disabled=true;r.oninput=()=>{scroll=+r.value;refresh()};vt.append(checkbox("Caméra",false,v=>{camera=v;scroll=+r.value;r.disabled=!v;refresh()}),r)}
- if(id==="map")vt.append(checkbox("Repères des 50 États",false,v=>{mark=v;refresh()}));
+ if(id==="map")vt.append(checkbox("Repères des 50 villes",false,v=>{mark=v;refresh()}));
  view.append(vt,out);
  let comparison=E("div","panorama-comparison"),emuProof=E("div","panorama-comparison");comparison.hidden=true;emuProof.hidden=true;view.append(comparison,emuProof);
  function invalidate(){optimizationBox.hidden=true;preview=null;overlay=null;comparison.hidden=true;emuProof.hidden=true;out.textContent="Projet modifié · relancer la validation";refresh()}
@@ -242,7 +280,7 @@ async function resourcePage(kind){
    figure("Carte des différences RVB · rouge = erreur élevée",heat));
  }
 
- if(s.contexts?.length>1){view.append(field("Contexte",select(s.contexts.map(c=>[c.id,c.id.replace("p2_stage_","Circuit ").replace("p3_state_probe_states","Sélection des États")]),context,async v=>{context=v;preview=null;try{const r=await api("/api/rom/preview",{kind,id,context:v});source=await img(r.image);out.textContent=r.is_original?"État actuel : ROM originale.":"État actuel : ROM modifiée chargée ("+(r.name||"")+")";}catch(err){source=await img("/api/resource/screen/"+id+"/context-"+v);}refresh()})))}
+ if(s.contexts?.length>1){view.append(field("Contexte",select(s.contexts.map(c=>[c.id,c.id.replace("p2_stage_","Circuit ").replace("p3_state_probe_states","Sélection des régions (Québec)")]),context,async v=>{context=v;preview=null;try{const r=await api("/api/rom/preview",{kind,id,context:v});source=await img(r.image);out.textContent=r.is_original?"État actuel : ROM originale.":"État actuel : ROM modifiée chargée ("+(r.name||"")+")";}catch(err){source=await img("/api/resource/screen/"+id+"/context-"+v);}refresh()})))}
  Promise.all([img(refURL),img(maskURL)]).then(async([a,b])=>{mask=b;
   // Show actual loaded ROM state by default (modified ROM or original).
   try{
@@ -262,7 +300,7 @@ async function resourcePage(kind){
   else if(format.value==="panorama"||(format.value==="sheet"&&v!=="tile_swap"))format.value="photo";
   edit(p=>{p[key][id]??={};Object.assign(p[key][id],{mode:v,image_kind:format.value})});updateOptions();invalidate()
  });
- let format=select([...(kind==="stage"?[["panorama","Panorama complet · optimisation NES"]]:[]),["photo","Image à recadrer automatiquement"],["overlay","Overlay NES transparent (dimensions exactes)"],["sheet","Planche de tuiles 128×128"]],image_kind,v=>{
+ let format=select([...(kind==="stage"?[["panorama","Panorama complet · optimisation NES"]]:[]),["photo","Image à recadrer automatiquement"],["overlay","Calque NES transparent (dimensions exactes)"],["sheet","Planche de tuiles 128×128"]],image_kind,v=>{
   image_kind=v;mode.value=v==="sheet"?"tile_swap":v==="panorama"?"panorama":"full_nametable";
   edit(p=>{p[key][id]??={};Object.assign(p[key][id],{image_kind:v,mode:mode.value})});updateOptions();invalidate()
  });
@@ -309,7 +347,7 @@ async function resourcePage(kind){
  let file=E("input");file.type="file";file.accept="image/png,image/jpeg,image/webp";let drop=add(E("div","drop"),E("b","","Importer ou déposer une image"),file,E("small","hint",cur.image?"Image présente dans le projet":"Aucune image importée"));
  async function imported(f){if(!f)return;try{let data=await fileURL(f);if(seq!==viewSeq)return;edit(p=>{p[key][id]??={};Object.assign(p[key][id],{image:data,image_kind:format.value,mode:format.value==="sheet"?"tile_swap":format.value==="panorama"?"panorama":mode.value,region:[...reg],detail:+detail.value,panorama_options:clone(po)})});drop.lastChild.textContent=f.name;invalidate();status("Image chargée. Optimiser et comparer pour vérifier le rendu.","ok");if(kind==="stage"&&format.value==="panorama"&&autoOnImport.children[0].checked)await optimizeImage()}catch(e){status(e.message,"error")}}
  file.onchange=()=>imported(file.files[0]);drop.ondragover=e=>{e.preventDefault();drop.classList.add("drag")};drop.ondragleave=()=>drop.classList.remove("drag");drop.ondrop=e=>{e.preventDefault();drop.classList.remove("drag");imported(e.dataTransfer.files[0])};
- controls.append(drop,add(E("div","toolbar"),btn("Template PNG",()=>{let a=E("a");a.href="/api/resource/"+kind+"/"+id+"/template";a.download=id+"_template.png";a.click()}),btn("Planche CHR",()=>{let a=E("a");a.href="/api/resource/"+kind+"/"+id+"/sheet";a.download=id+"_chr.png";a.click()}),btn("Retirer image",()=>{edit(p=>{if(p[key][id])delete p[key][id].image});invalidate();drop.lastChild.textContent="Aucune image importée"})));
+ controls.append(drop,add(E("div","toolbar"),btn("Modèle PNG",()=>{let a=E("a");a.href="/api/resource/"+kind+"/"+id+"/template";a.download=id+"_modele.png";a.click()}),btn("Planche CHR",()=>{let a=E("a");a.href="/api/resource/"+kind+"/"+id+"/sheet";a.download=id+"_chr.png";a.click()}),btn("Retirer image",()=>{edit(p=>{if(p[key][id])delete p[key][id].image});invalidate();drop.lastChild.textContent="Aucune image importée"})));
  let paint=btn("Commencer un dessin 8×8",async()=>{if(project[key][id]?.image&&project[key][id]?.image_kind!=="overlay"&&!confirm("Remplacer l'image importée par un dessin transparent ?"))return;
   let oc=E("canvas");oc.width=width;oc.height=height;
   if(project[key][id]?.image_kind==="overlay"&&project[key][id]?.image)try{oc.getContext("2d").drawImage(await img(project[key][id].image),0,0)}catch{}
@@ -426,7 +464,9 @@ async function spritesPage(){
   let curChar=meta.characters[spriteCharIdx]||meta.characters[0];
   spritePal0=[...curChar.pal0];
   spritePal1=[...curChar.pal1];
-  const curPoses=()=>curChar.pose_set==="victory"?(meta.victory_poses||[]):meta.poses;
+  let spritePal2=curChar.pal2?[...curChar.pal2]:null;
+  let spritePal3=curChar.pal3?[...curChar.pal3]:null;
+  const curPoses=()=>curChar.pose_set==="victory"?(meta.victory_poses||[]):(curChar.pose_set==="referee"?(meta.referee_poses||[]):meta.poses);
   let rawPairTiles=[];
   let sheetTiles=[];
 
@@ -471,7 +511,7 @@ async function spritesPage(){
     }else{
       ctx.fillStyle="#0d151d"; ctx.fillRect(0,0,w,h);
     }
-    const pals=[p0.map(rgbOf), p1.map(rgbOf), p0.map(rgbOf), p1.map(rgbOf)];
+    const pals=[p0.map(rgbOf), p1.map(rgbOf), (spritePal2||p0).map(rgbOf), (spritePal3||p1).map(rgbOf)];
     for(let k=pose.sprites.length-1;k>=0;k--){
       const sp=pose.sprites[k];
       const pix=getTile(baseBank,rawArr,sp.tile);
@@ -512,6 +552,8 @@ async function spritesPage(){
     spriteCharIdx=+v; curChar=meta.characters[spriteCharIdx];
     spritePoseIdx=0;
     spritePal0=[...curChar.pal0]; spritePal1=[...curChar.pal1];
+    spritePal2=curChar.pal2?[...curChar.pal2]:null;
+    spritePal3=curChar.pal3?[...curChar.pal3]:null;
     rebuildPoseStrip();
     await loadCharPair();
   });
@@ -707,7 +749,7 @@ async function spritesPage(){
       const res=await api("/api/sprites/convert-image",{
         image:dataUrl, bank:curChar.bank, mode:"pose",
         pose_id:pose.id, pose_set:curChar.pose_set||"match",
-        pal0:spritePal0, pal1:spritePal1, tiles:curTiles,
+        pal0:spritePal0, pal1:spritePal1, pal2:spritePal2, pal3:spritePal3, tiles:curTiles,
         remove_bg:convRemoveBg, bg_tolerance:convBgTol, fit_mode:convFitMode
       });
       if(seq!==viewSeq) return;
@@ -856,32 +898,25 @@ async function spritesPage(){
   impSheetInput.onchange=async()=>{
     if(!impSheetInput.files[0]) return;
     try{
-      const im=await img(await fileURL(impSheetInput.files[0]));
-      const c=E("canvas"); c.width=128; c.height=64; const g=c.getContext("2d"); g.imageSmoothingEnabled=false; g.drawImage(im,0,0,128,64);
-      const a=g.getImageData(0,0,128,64).data; const cols=spriteSheetPal.map(rgbOf);
-      let cnt=0;
+      const dataUrl=await fileURL(impSheetInput.files[0]);
+      const curTiles=Array.from({length:128},(_,t)=>Array.from(getTile(spriteSheetBank,sheetTiles,t)));
+      const res=await api("/api/sprites/convert-image",{
+        image:dataUrl, bank:spriteSheetBank, mode:"sheet",
+        pal1:spriteSheetPal, tiles:curTiles, remove_bg:true, bg_tolerance:38, fit_mode:"contain"
+      });
+      if(seq!==viewSeq) return;
       edit(p=>{
         p.expert=true;
         for(let t=0;t<128;t++){
-          const px=[];
-          for(let i=0;i<64;i++){
-            const x=(t%16)*8+(i%8), y=Math.floor(t/16)*8+(i>>3), off=(y*128+x)*4;
-            if(a[off+3]<128){px.push(0); continue;}
-            let best=0, bestD=1e9;
-            for(let ci=0;ci<4;ci++){
-              const d=(a[off]-cols[ci][0])**2+(a[off+1]-cols[ci][1])**2+(a[off+2]-cols[ci][2])**2;
-              if(d<bestD){bestD=d; best=ci;}
-            }
-            px.push(best);
-          }
           const key=String(spriteSheetBank*64+t);
-          if(px.every((v,i)=>v===sheetTiles[t][i])) delete p.chr[key];
-          else {p.chr[key]=px; cnt++;}
+          const arr=res.tiles[t];
+          if(arr.every((v,i)=>v===sheetTiles[t][i])) delete p.chr[key];
+          else p.chr[key]=arr;
         }
       });
       redrawSheet();
       if(spriteSheetBank===curChar.bank) redrawCharacter();
-      status("Planche 128×64 importée ("+cnt+" tuile(s) modifiée(s)).","ok");
+      status("Planche 128×64 convertie ("+res.updated_tiles+" tuile(s)"+(res.bg_removed?" · fond supprimé auto":"")+").","ok");
     }catch(err){status(err.message,"error");}
     impSheetInput.value="";
   };

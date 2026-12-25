@@ -2,7 +2,7 @@
 (() => {
   const THEMES = [
     { id: "daytona",  label: "🌴 DAYTONA",  skyTop: "#0b1124", skyMid: "#0284c7", skyLow: "#fb923c", skyHor: "#fde047", ocean: "#0369a1", sand: "#d97706", sandLight: "#fbbf24", kind: "beach" },
-    { id: "quebec",   label: "⚜️ QUÉBEC",   skyTop: "#061026", skyMid: "#1d4ed8", skyLow: "#0891b2", skyHor: "#7dd3fc", ocean: "#0c4a6e", sand: "#b45309", sandLight: "#f59e0b", kind: "quebec" },
+    { id: "quebec",   label: "⚜️ QUEBEC",   skyTop: "#061026", skyMid: "#1d4ed8", skyLow: "#0891b2", skyHor: "#7dd3fc", ocean: "#0c4a6e", sand: "#b45309", sandLight: "#f59e0b", kind: "quebec" },
     { id: "newyork",  label: "🗽 NEW YORK", skyTop: "#140f33", skyMid: "#4c1d95", skyLow: "#db2777", skyHor: "#fb923c", ocean: "#1e3a8a", sand: "#b45309", sandLight: "#f59e0b", kind: "city" },
     { id: "lasvegas", label: "🎰 VEGAS",    skyTop: "#090514", skyMid: "#2e1065", skyLow: "#701a75", skyHor: "#f43f5e", ocean: "#1e1b4b", sand: "#92400e", sandLight: "#d97706", kind: "vegas" },
     { id: "hawaii",   label: "🌋 HAWAII",   skyTop: "#064e3b", skyMid: "#0891b2", skyLow: "#f97316", skyHor: "#fef08a", ocean: "#0d9488", sand: "#ca8a04", sandLight: "#fde047", kind: "hawaii" },
@@ -169,7 +169,7 @@
           ctx.fillRect(sunX - sunR, sunY + sunR * 0.15 + i * (sunR * 0.16), sunR * 2, 2 + i * 0.4);
         }
 
-        // 3. Parallax pixel clouds (or subtle aurora in Québec theme)
+        // 3. Parallax pixel clouds (or subtle northern aurora in Quebec theme)
         ctx.fillStyle = c.kind === "quebec" ? "rgba(56, 239, 175, 0.16)" : "rgba(255, 255, 255, 0.18)";
         for (let i = 0; i < 5; i++) {
           const cx = ((i * 190 + t * (7 + i * 2)) % (w + 140)) - 70;
@@ -205,7 +205,7 @@
           ctx.fillStyle = "#ff4500";
           ctx.fillRect(w * 0.37, horizonY - 79, w * 0.05, 4);
         } else if (c.kind === "quebec") {
-          // Laurentian pines & Château silhouette
+          // Northern pines & skyline silhouette
           ctx.fillStyle = "rgba(8, 22, 42, 0.85)";
           for (let x = 0; x < w; x += 22) {
             const ph = 18 + ((x * 29) % 26);
