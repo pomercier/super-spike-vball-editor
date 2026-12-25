@@ -421,8 +421,26 @@ function patcherPage(){
     download(romName.endsWith('.nes')?romName:(romName+'.nes'), new Blob([rom],{type:'application/octet-stream'}));
     status('Patched ROM downloaded.','ok');
   });
+  const qcBtn=btn('⚜️ Apply Built-in Quebec Map & 50 Cities Patch',async()=>{
+    if(!rom) return status('Load your base .nes ROM first.','warn');
+    try{
+      const resp=await fetch('./quebec_map_50cities.ips');
+      if(!resp.ok) throw new Error('Could not fetch built-in quebec_map_50cities.ips');
+      const pBytes=new Uint8Array(await resp.arrayBuffer());
+      const patched=applyIpsBytes(rom, pBytes);
+      rom=patched;
+      romName=(romName.replace(/\.nes$/i,'')||'super_spike')+'_quebec50.nes';
+      originalRomBytes=new Uint8Array(patched);
+      $('#sourceStatus').textContent='Patched ROM · '+romName;
+      outMsg.textContent=`✅ Built-in Quebec Map & 50 Cities patch applied! All 50 Quebec cities (default 1P: MONTREAL, 2P: QUEBEC) and cursor pins are now active. Click Download patched ROM (.nes)!`;
+      outMsg.className='result-text ok';
+      status('Quebec Map & 50 Cities patch applied! Download your .nes ROM.','ok');
+      romInfo.textContent=shaNote();
+    }catch(err){ outMsg.textContent=err.message; outMsg.className='result-text error'; status(err.message,'error'); }
+  },'primary');
   main.append(panel('STEP 1 — Base ROM', add(E('div','toolbar'), btn('📥 Load base ROM (.nes)',()=>$('#romFile').click(),'primary'), romInfo)));
-  main.append(panel('STEP 2 — Select & Apply .ips patch', add(E('div','field'),E('label','','IPS Patch file (.ips)'),ipsInp), add(E('div','toolbar'),applyBtn,dlBtn,btn('Preview patched Stages →',()=>switchPage('stages'))), outMsg));
+  main.append(panel('STEP 2 — Built-in Quebec Map & 50 Cities Patch (1-Click)', E('p','hint','Replaces the USA State Select screen with the Quebec map, 50 geographically localized Quebec cities, accented glyphs, and relocated circuit pins (100% physical NES compatible).'), add(E('div','toolbar'),qcBtn,dlBtn)));
+  main.append(panel('STEP 3 — Or Select Custom .ips Patch File', add(E('div','field'),E('label','','IPS Patch file (.ips)'),ipsInp), add(E('div','toolbar'),applyBtn,dlBtn,btn('Preview patched Stages →',()=>switchPage('stages'))), outMsg));
 }
 
 // --- Pure-JS NES 2A03 Music Player & Browser Audio-to-NES Converter (PRG Banks 0-1, $8A00) ---

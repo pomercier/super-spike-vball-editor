@@ -13,7 +13,18 @@ function panel(title,...content){return add(E("section","panel"),E("h2","",title
 function title(a,b){return add(E("div"),E("div","eyebrow","Studio de personnalisation / local"),E("h1","",a),E("p","",b))}
 function status(s,kind=""){let n=$("#footStatus");n.textContent=s;n.className=kind}
 function counts(){let n=["teams","affiliations","stages","screens","chr","prg"].reduce((s,k)=>s+Object.keys(project[k]||{}).length,0)+(project.quebec_map?.enabled?1:0);$("#counts").textContent=n+" entrées personnalisées · aucun changement source";$("#undo").disabled=!hist.length;$("#redo").disabled=!future.length}
-function fresh(){return {source_sha256:cat.sha,teams:{},affiliations:{},stages:{},screens:{},chr:{},prg:{},quebec_map:null,expert:false}}
+function defaultQuebecMap(){
+  const qp=cat?.quebec_preset;
+  if(!qp) return null;
+  return {
+    enabled:true,
+    title:qp.default_title||"CHOIX DE RÉGION",
+    default_1p:qp.active_in_rom?qp.rom_default_1p:qp.default_1p,
+    default_2p:qp.active_in_rom?qp.rom_default_2p:qp.default_2p,
+    cities:clone(qp.active_in_rom?qp.rom_cities:qp.default_cities),
+  };
+}
+function fresh(){return {source_sha256:cat.sha,teams:{},affiliations:{},stages:{},screens:{},chr:{},prg:{},quebec_map:defaultQuebecMap(),expert:false}}
 function edit(fn,refresh=false){revision++;hist.push(clone(project));if(hist.length>24)hist.shift();future=[];fn(project);lastCompile=null;counts();if(refresh)render()}
 function set(key,id,k,v){edit(p=>{p[key][id]??={};p[key][id][k]=v})}
 async function api(path,body){let r=await fetch(path,body===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok){let d;try{d=await r.json()}catch{}throw Error(d?.error||r.statusText)}return r.json()}
@@ -1083,7 +1094,7 @@ $("#saveProject").onclick=async()=>{
   status("Projet téléchargé (erreur sauvegarde locale : "+e.message+")","warn");
  }
 };
-$("#loadProject").onclick=()=>$("#projectFile").click();$("#projectFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let j=JSON.parse(await f.text());if(j.source_sha256!==cat.sha)throw Error("SHA-256 de projet incompatible");for(let k of ["teams","affiliations","stages","screens","chr"])if(k in j&&(!j[k]||typeof j[k]!=="object"||Array.isArray(j[k])))throw Error("Projet invalide : "+k);edit(()=>{project={...fresh(),...j}},true);status("Projet chargé","ok")}catch(err){status(err.message,"error")}e.target.value=""};
+$("#loadProject").onclick=()=>$("#projectFile").click();$("#projectFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let j=JSON.parse(await f.text());if(j.source_sha256!==cat.sha)throw Error("SHA-256 de projet incompatible");for(let k of ["teams","affiliations","stages","screens","chr"])if(k in j&&(!j[k]||typeof j[k]!=="object"||Array.isArray(j[k])))throw Error("Projet invalide : "+k);edit(()=>{project={...fresh(),...j}; if(!project.quebec_map) project.quebec_map=defaultQuebecMap();},true);status("Projet chargé","ok")}catch(err){status(err.message,"error")}e.target.value=""};
 $("#verifyROM").onclick=()=>$("#romFile").click();$("#romFile").onchange=async e=>{let f=e.target.files[0];if(!f)return;try{
   let buf=await f.arrayBuffer();
   const b64=bytesToB64(new Uint8Array(buf));
@@ -1096,7 +1107,7 @@ $("#verifyROM").onclick=()=>$("#romFile").click();$("#romFile").onchange=async e
 for(let n of document.querySelectorAll("nav button"))n.onclick=()=>switchPage(n.dataset.page);
 (async()=>{try{
   cat=await api("/api/catalog");project=fresh();
-  try{const d=await api("/api/project/default"); if(d && d.project){project={...fresh(),...d.project}; status("Projet chargé automatiquement ("+(d.path||"spike_project.json")+") — les modifications sont affichées.","ok");}}
+  try{const d=await api("/api/project/default"); if(d && d.project){project={...fresh(),...d.project}; if(!project.quebec_map) project.quebec_map=defaultQuebecMap(); status("Projet chargé automatiquement ("+(d.path||"spike_project.json")+") — Carte du Québec & 50 villes actives.","ok");}}
   catch(e){ console.warn("default project",e); }
   updateSourceBadge();counts();render();
 }catch(e){main.textContent=e.message;status(e.message,"error")}})();
