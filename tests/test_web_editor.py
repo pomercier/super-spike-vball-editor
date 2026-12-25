@@ -49,4 +49,25 @@ class WebEditor(unittest.TestCase):
         r=self.c.post("/api/compile",json=p)
         self.assertEqual(r.status_code,200,r.json)
         self.assertEqual(base64.b64decode(r.json["rom"]),ORIGINAL)
+    def test_quebec_map_combined_with_affiliations_and_teams(self):
+        """Guardrail: quebec_map combined with prior affiliations/teams edits must never raise Modification interdite."""
+        cat=self.c.get("/api/catalog").json
+        p={
+            **self.p,
+            "teams":{"playable_1":{"name":"MARC / LUC"}},
+            "affiliations":{"state_01":{"name":"ALABAMA TEST","abbr":"AT"},"state_02":{"name":"ALASKA TEST","abbr":"AK"}},
+            "quebec_map":{
+                "enabled":True,
+                "title":"CHOIX DE RÉGION",
+                "default_1p":26,
+                "default_2p":30,
+                "cities":cat["quebec_preset"]["default_cities"],
+            },
+        }
+        r=self.c.post("/api/compile",json=p)
+        self.assertEqual(r.status_code,200,r.json)
+        rom=base64.b64decode(r.json["rom"]);patch=base64.b64decode(r.json["patch"])
+        self.assertEqual(rom,apply_ips(ORIGINAL,patch))
+        self.assertEqual(rom[16+0x1C9CB],26)
+        self.assertEqual(rom[16+0x1C9CF],30)
 if __name__=="__main__":unittest.main(verbosity=2)

@@ -674,7 +674,337 @@ function musicPage(){
   main.append(panel('STEP 3 — All 44 ROM Tracks (BGM & SFX)', list));
 }
 
-function render(){ main.replaceChildren(); if(page==='home') home(); else if(page==='stages') stagesPage(); else if(page==='chr') chrPage(); else if(page==='music') musicPage(); else if(page==='patcher') patcherPage(); else { main.append(title('Page','Use the menu on the left.')); } }
+// --- Online Assembled Metasprite Studio (PRG Bank 4 $8048 + 4-palette Referee) ---
+function getStateCharMaps() {
+  if (!getStateCharMaps._c) {
+    const enc = { ' ': 0x48, '.': 0xEA, "'": 0xEF, '-': 0xF4, '\u00C9': 0xF6, '\u00C8': 0xEB, '\u00CE': 0xF5, '\u00D4': 0xED };
+    for (let i = 0; i < 26; i++) enc[String.fromCharCode(65 + i)] = 0xC0 + i;
+    const dec = Object.fromEntries(Object.entries(enc).map(([k, v]) => [v, k]));
+    getStateCharMaps._c = { enc, dec };
+  }
+  return getStateCharMaps._c;
+}
+
+function readRomCities(romBytes) {
+  const { dec } = getStateCharMaps();
+  const out = [];
+  for (let i = 0; i < 50; i++) {
+    const ptrOff = 16 + 0x1D50C + 2 * (0x14 + i);
+    const cpu = romBytes[ptrOff] | (romBytes[ptrOff + 1] << 8);
+    const noff = 16 + 0x1C000 + (cpu - 0xC000);
+    let name = '';
+    for (let j = 0; j < 14; j++) name += dec[romBytes[noff + j]] || ' ';
+    const aoff = 16 + 0x1DD59 + 3 * i;
+    const abbr = String.fromCharCode(romBytes[aoff], romBytes[aoff + 1]).replace(/[^A-Z]/g, 'A');
+    const oy = romBytes[16 + 0x1D41D + 2 * i], ox = romBytes[16 + 0x1D41E + 2 * i];
+    out.push({ index: i, name: name.trim(), abbr, x: ox + 4, y: oy + 5 });
+  }
+  return out;
+}
+
+function writeRomCity(romBytes, idx, name, abbr, x, y) {
+  const { enc } = getStateCharMaps();
+  const ptrOff = 16 + 0x1D50C + 2 * (0x14 + idx);
+  const cpu = romBytes[ptrOff] | (romBytes[ptrOff + 1] << 8);
+  const noff = 16 + 0x1C000 + (cpu - 0xC000);
+  const clean = (name || '').toUpperCase().slice(0, 14);
+  for (let j = 0; j < 14; j++) romBytes[noff + j] = enc[clean[j]] ?? 0x48;
+  romBytes[noff + 14] = 0xFF;
+  const aClean = ((abbr || 'QC').toUpperCase().replace(/[^A-Z]/g, '') + 'AA').slice(0, 2);
+  const aoff = 16 + 0x1DD59 + 3 * idx;
+  romBytes[aoff] = aClean.charCodeAt(0);
+  romBytes[aoff + 1] = aClean.charCodeAt(1);
+  romBytes[16 + 0x1D41D + 2 * idx] = Math.max(59, Math.min(155, Math.round(y) - 5));
+  romBytes[16 + 0x1D41E + 2 * idx] = Math.max(20, Math.min(228, Math.round(x) - 4));
+}
+
+function decodeMetaspritePosesJs(romBytes) {
+  const b4 = romBytes.subarray(16 + 4 * 8192, 16 + 6 * 8192);
+  const s8 = v => (v >= 128 ? v - 256 : v);
+  const victoryIds = new Set([23, 29, 30, 31]), skipDups = new Set([14, 15, 28]);
+  const t0 = 0x8048 - 0x8000;
+  const match = [], victory = [];
+  for (let idx = 0; idx < 32; idx++) {
+    if (skipDups.has(idx)) continue;
+    const pt = b4[t0 + idx * 6] | (b4[t0 + idx * 6 + 1] << 8);
+    const pa = b4[t0 + idx * 6 + 2] | (b4[t0 + idx * 6 + 3] << 8);
+    const px = b4[t0 + idx * 6 + 4] | (b4[t0 + idx * 6 + 5] << 8);
+    if (pt < 0x8000 || pt >= 0xC000) break;
+    const cnt = b4[pt - 0x8000];
+    if (!cnt || cnt > 32) break;
+    const sprites = [];
+    let minX = 999, maxX = -999, minY = 999, maxY = -999;
+    for (let k = 0; k < cnt; k++) {
+      const tid = b4[pt - 0x8000 + 1 + k] & 0x7F;
+      const attr = b4[pa - 0x8000 + k];
+      const dx = s8(b4[px - 0x8000 + 2 * k]), sy = -s8(b4[px - 0x8000 + 2 * k + 1]);
+      minX = Math.min(minX, dx); maxX = Math.max(maxX, dx + 8);
+      minY = Math.min(minY, sy); maxY = Math.max(maxY, sy + 8);
+      sprites.push({ tile: tid, pal: attr & 3, hflip: !!(attr & 0x40), vflip: !!(attr & 0x80), dx, sy });
+    }
+    const entry = { id: idx, name: `Pose ${String(idx).padStart(2, '0')}`, width: maxX - minX + 8, height: maxY - minY + 8, ox: 4 - minX, oy: 4 - minY, sprites };
+    (victoryIds.has(idx) ? victory : match).push(entry);
+  }
+  const refRaw = [
+    [104,92,0x08,3],[112,92,0x09,3],[120,92,0x0A,3],[128,92,0x0B,3],
+    [104,100,0x18,3],[112,100,0x19,0],[120,100,0x1A,0],[128,100,0x1B,3],[136,100,0x3C,3],[144,100,0x1E,2],[152,100,0x1F,2],
+    [104,108,0x28,3],[112,108,0x29,2],[120,108,0x2A,2],[128,108,0x2B,3],[136,108,0x2D,3],[144,108,0x2E,2],[152,108,0x2F,2],
+    [104,116,0x38,3],[112,116,0x39,2],[120,116,0x3A,2],[128,116,0x3B,3],[136,116,0x3D,3],[144,116,0x3E,2],
+    [104,124,0x49,1],[112,124,0x4A,1],[120,124,0x4B,2],[128,124,0x4C,1],[136,124,0x4D,2],[144,124,0x4E,2],
+    [96,132,0x58,1],[104,132,0x59,1],[112,132,0x5A,1],[120,132,0x5B,1],[128,132,0x5C,1],[136,132,0x5D,2],[144,132,0x5E,2],
+  ];
+  const rMinX = Math.min(...refRaw.map(r => r[0])), rMaxX = Math.max(...refRaw.map(r => r[0] + 8));
+  const rMinY = Math.min(...refRaw.map(r => r[1])), rMaxY = Math.max(...refRaw.map(r => r[1] + 8));
+  const referee = [{ id: 0, name: 'Referee / PLAY & POINT Girl', width: rMaxX - rMinX + 8, height: rMaxY - rMinY + 8, ox: 4, oy: 4, sprites: refRaw.map(([x, y, tile, pal]) => ({ tile, pal, hflip: false, vflip: false, dx: x - rMinX, sy: y - rMinY })) }];
+  return { match, victory, referee };
+}
+
+let webSprCharIdx = 0, webSprPoseId = 0, webSprColor = 1;
+function spritesPage() {
+  main.append(title('Sprites & Characters Studio (Online)', 'Paint directly on assembled characters (all 8 players, Victory poses & 4-palette Referee Girl) or convert any image onto a sprite pose in your browser.'));
+  if (!rom) { main.append(E('p', 'warn', 'Load a .nes ROM first.')); return; }
+  const decoded = decodeMetaspritePosesJs(rom);
+  const chars = [
+    { name: 'Player 1 (George / Billy)', bank: 64, set: 'match', pal0: [0x0F,0x06,0x14,0x35], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Player 2 (Murphy / Jimmy)', bank: 80, set: 'match', pal0: [0x0F,0x06,0x14,0x35], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Team B (Al / John)', bank: 82, set: 'match', pal0: [0x0F,0x03,0x12,0x37], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Team C (Ed / Michael)', bank: 84, set: 'match', pal0: [0x0F,0x03,0x12,0x37], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Opponents 1 (USA Circuit)', bank: 86, set: 'match', pal0: [0x0F,0x03,0x12,0x37], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Opponents 2 (World Cup)', bank: 90, set: 'match', pal0: [0x0F,0x03,0x12,0x37], pal1: [0x0F,0x06,0x27,0x35] },
+    { name: 'Referee / PLAY & POINT Girl (4-Pal)', bank: 104, set: 'referee', pal0: [0x0F,0x12,0x06,0x36], pal1: [0x0F,0x35,0x25,0x36], pal2: [0x0F,0x26,0x16,0x36], pal3: [0x0F,0x26,0x37,0x2A] },
+    { name: 'Victory / Celebrations', bank: 110, set: 'victory', pal0: [0x0F,0x06,0x14,0x35], pal1: [0x0F,0x06,0x27,0x35] },
+  ];
+  let ch = chars[webSprCharIdx] || chars[0];
+  const getPoses = () => decoded[ch.set] || decoded.match;
+  const chrOff = (bank, tid) => 16 + 131072 + bank * 1024 + tid * 16;
+  const getPx = (bank, tid, tx, ty) => {
+    const o = chrOff(bank, tid);
+    return ((rom[o + ty] >> (7 - tx)) & 1) | (((rom[o + 8 + ty] >> (7 - tx)) & 1) << 1);
+  };
+  const setPx = (bank, tid, tx, ty, val) => {
+    const o = chrOff(bank, tid), m = 1 << (7 - tx);
+    rom[o + ty] = (val & 1) ? (rom[o + ty] | m) : (rom[o + ty] & ~m);
+    rom[o + 8 + ty] = (val & 2) ? (rom[o + 8 + ty] | m) : (rom[o + 8 + ty] & ~m);
+  };
+  const charSel = E('select');
+  chars.forEach((c, i) => { const o = E('option', '', `${c.name} (Banks ${c.bank}+${c.bank + 1})`); o.value = i; charSel.append(o); });
+  charSel.value = String(webSprCharIdx);
+  charSel.onchange = () => { webSprCharIdx = +charSel.value; webSprPoseId = 0; render(); };
+
+  const poseList = getPoses();
+  let pose = poseList.find(p => p.id === webSprPoseId) || poseList[0];
+  webSprPoseId = pose.id;
+  const poseSel = E('select');
+  poseList.forEach(p => { const o = E('option', '', `${p.name} (${p.width}x${p.height})`); o.value = p.id; poseSel.append(o); });
+  poseSel.value = String(webSprPoseId);
+  poseSel.onchange = () => { webSprPoseId = +poseSel.value; pose = poseList.find(p => p.id === webSprPoseId) || poseList[0]; drawPose(); };
+
+  const cv = E('canvas');
+  const pals = [ch.pal0, ch.pal1, ch.pal2 || ch.pal0, ch.pal3 || ch.pal1].map(arr => arr.map(v => PAL[v & 63] || [0, 0, 0]));
+  function drawPose() {
+    cv.width = pose.width; cv.height = pose.height;
+    const g = cv.getContext('2d');
+    for (let y = 0; y < pose.height; y++) for (let x = 0; x < pose.width; x++) { g.fillStyle = ((x + y) % 2 === 0) ? '#151f29' : '#0f171f'; g.fillRect(x, y, 1, 1); }
+    for (let k = pose.sprites.length - 1; k >= 0; k--) {
+      const sp = pose.sprites[k], pal = pals[sp.pal & 3];
+      for (let py = 0; py < 8; py++) for (let px = 0; px < 8; px++) {
+        const v = getPx(ch.bank, sp.tile, sp.hflip ? 7 - px : px, sp.vflip ? 7 - py : py);
+        if (!v) continue;
+        g.fillStyle = `rgb(${pal[v].join(',')})`;
+        g.fillRect(pose.ox + sp.dx + px, pose.oy + sp.sy + py, 1, 1);
+      }
+    }
+  }
+  function paint(e) {
+    const r = cv.getBoundingClientRect();
+    const x = Math.floor((e.clientX - r.left) * pose.width / r.width), y = Math.floor((e.clientY - r.top) * pose.height / r.height);
+    for (const sp of pose.sprites) {
+      const lx = x - (pose.ox + sp.dx), ly = y - (pose.oy + sp.sy);
+      if (lx >= 0 && lx < 8 && ly >= 0 && ly < 8) {
+        setPx(ch.bank, sp.tile, sp.hflip ? 7 - lx : lx, sp.vflip ? 7 - ly : ly, webSprColor);
+        drawPose(); status('Sprite updated in ROM memory — click Download ROM to save.', 'ok'); return;
+      }
+    }
+  }
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); paint(e); };
+  cv.onpointermove = e => { if (e.buttons === 1) paint(e); };
+
+  const swBox = E('div', 'swatches');
+  ['0 · Eraser', '1 · Outline', '2 · Detail', '3 · Skin/Light'].forEach((lbl, i) => {
+    const chip = E('span', 'brush-chip');
+    chip.style.background = i === 0 ? 'repeating-conic-gradient(#334155 0% 25%, #0f172a 0% 50%) 50%/10px 10px' : `linear-gradient(135deg, rgb(${pals[1][i].join(',')}) 50%, rgb(${pals[0][i].join(',')}) 50%)`;
+    const b = add(E('button', 'brush-btn' + (i === webSprColor ? ' chosen' : '')), chip, E('span', '', lbl));
+    b.type = 'button';
+    b.onclick = () => { webSprColor = i; [...swBox.children].forEach((n, k) => n.classList.toggle('chosen', k === i)); };
+    swBox.append(b);
+  });
+
+  const impInp = E('input'); impInp.type = 'file'; impInp.accept = 'image/png,image/jpeg,image/webp';
+  const convBtn = btn('🖼️ Convert image to NES sprite', async () => {
+    if (!impInp.files[0]) return status('Select an image file first.', 'warn');
+    try {
+      const im = await img(URL.createObjectURL(impInp.files[0]));
+      const tmp = E('canvas'); tmp.width = pose.width; tmp.height = pose.height;
+      const tg = tmp.getContext('2d'); tg.imageSmoothingEnabled = false;
+      const sc = Math.min(pose.width / im.width, pose.height / im.height);
+      const nw = Math.max(1, Math.round(im.width * sc)), nh = Math.max(1, Math.round(im.height * sc));
+      tg.drawImage(im, Math.floor((pose.width - nw) / 2), Math.floor((pose.height - nh) / 2), nw, nh);
+      const d = tg.getImageData(0, 0, pose.width, pose.height).data;
+      const bgR = d[0], bgG = d[1], bgB = d[2], hasAlpha = Array.from({ length: pose.width * pose.height }, (_, k) => d[k * 4 + 3]).some(a => a < 128);
+      for (let y = 0; y < pose.height; y++) for (let x = 0; x < pose.width; x++) {
+        for (const sp of pose.sprites) {
+          const lx = x - (pose.ox + sp.dx), ly = y - (pose.oy + sp.sy);
+          if (lx >= 0 && lx < 8 && ly >= 0 && ly < 8) {
+            const o = (y * pose.width + x) * 4;
+            const isBg = d[o + 3] < 128 || (!hasAlpha && Math.hypot(d[o] - bgR, d[o + 1] - bgG, d[o + 2] - bgB) < 42);
+            let v = 0;
+            if (!isBg) {
+              const pal = pals[sp.pal & 3];
+              let best = 1, bd = 1e9;
+              for (let ci = 1; ci < 4; ci++) { const dist = (d[o] - pal[ci][0]) ** 2 + (d[o + 1] - pal[ci][1]) ** 2 + (d[o + 2] - pal[ci][2]) ** 2; if (dist < bd) { bd = dist; best = ci; } }
+              v = best;
+            }
+            setPx(ch.bank, sp.tile, sp.hflip ? 7 - lx : lx, sp.vflip ? 7 - ly : ly, v);
+            break;
+          }
+        }
+      }
+      drawPose(); status('Image converted onto NES sprite pose!', 'ok');
+    } catch (err) { status(err.message, 'error'); }
+  }, 'primary');
+  const resetCharBtn = btn('↶ Restore character from loaded ROM', () => {
+    if (!originalRomBytes) return;
+    const o = 16 + 131072 + ch.bank * 1024;
+    rom.set(originalRomBytes.subarray(o, o + 2048), o);
+    drawPose(); status('Character restored.', 'ok');
+  });
+
+  drawPose();
+  main.append(panel('STEP 1 — Assembled Character & Referee Studio',
+    add(E('div', 'half'), add(E('div', 'field'), E('label', '', 'Character / Object (2 KiB pair)'), charSel), add(E('div', 'field'), E('label', '', 'Assembled Pose'), poseSel)),
+    add(E('div', 'meta-studio'),
+      add(E('div', 'meta-canvas-wrap'), cv),
+      add(E('div'), E('div', 'label', 'Brush (click / drag directly on sprite)'), swBox, add(E('div', 'sprite-conv-box'), E('b', '', '🖼️ Convert image to NES sprite'), impInp, add(E('div', 'toolbar'), convBtn, resetCharBtn)))
+    )
+  ));
+}
+
+let webMapSelIdx = 26, webMapFilter = '';
+function mapPage() {
+  main.append(title('Quebec Map & 50 Cities Studio (Online)', 'Apply the built-in Quebec Map & 50 Cities patch in 1 click, then edit any of the 50 city names, 2-letter abbreviations, 1P/2P defaults, or click directly on the map to reposition pins.'));
+  if (!rom) { main.append(E('p', 'warn', 'Load a .nes ROM first.')); return; }
+  const isQc = ((rom[16 + 0x4302] | (rom[16 + 0x4303] << 8)) === 0xA239);
+  const applyQcBtn = btn('⚜️ Apply Built-in Quebec Map & 50 Cities Patch (1-Click)', async () => {
+    try {
+      const resp = await fetch('./quebec_map_50cities.ips');
+      if (!resp.ok) throw new Error('Could not fetch quebec_map_50cities.ips');
+      rom = applyIpsBytes(rom, new Uint8Array(await resp.arrayBuffer()));
+      romName = (romName.replace(/\.nes$/i, '') || 'super_spike') + '_quebec50.nes';
+      $('#sourceStatus').textContent = 'Patched ROM · ' + romName;
+      status('Quebec Map & 50 Cities applied to ROM in memory! Click Download ROM to save.', 'ok');
+      render();
+    } catch (err) { status(err.message, 'error'); }
+  }, 'primary');
+
+  const cities = readRomCities(rom);
+  let def1 = rom[16 + 0x1C9CB] < 50 ? rom[16 + 0x1C9CB] : 26;
+  let def2 = rom[16 + 0x1C9CF] < 50 ? rom[16 + 0x1C9CF] : 30;
+  const cv = E('canvas', 'qc-map-canvas'); cv.width = 256; cv.height = 240;
+  const info = E('div', 'hint', '');
+  let baseIm = null;
+  function drawMap() {
+    const g = cv.getContext('2d'); g.imageSmoothingEnabled = false;
+    g.fillStyle = '#000'; g.fillRect(0, 0, 256, 240);
+    if (baseIm) g.drawImage(baseIm, 0, 0, 256, 240);
+    g.fillStyle = '#fff'; g.font = 'bold 11px monospace'; g.textAlign = 'center';
+    g.fillText(isQc ? 'CHOIX DE REGION' : 'STATE SELECT', 128, 46);
+    g.textAlign = 'left';
+    g.fillStyle = '#fff'; g.fillText('1P  : ' + (cities[def1]?.name || ''), 48, 184);
+    g.fillStyle = '#00d4e0'; g.fillText('2P  : ' + (cities[def2]?.name || ''), 48, 208);
+    for (const c of cities) {
+      const isSel = c.index === webMapSelIdx, is1 = c.index === def1, is2 = c.index === def2;
+      g.beginPath(); g.arc(c.x, c.y, isSel ? 4.2 : (is1 || is2 ? 3.2 : 2.1), 0, 2 * Math.PI);
+      g.fillStyle = isSel ? '#ff6b00' : (is1 ? '#ffd700' : (is2 ? '#00f0ff' : '#fff')); g.fill();
+      g.lineWidth = isSel ? 1.4 : 0.9; g.strokeStyle = isSel ? '#fff' : '#000'; g.stroke();
+    }
+    const sc = cities[webMapSelIdx];
+    info.textContent = (isQc ? '✅ Quebec Map active in ROM' : '⚠️ Original USA map — click "Apply Built-in Quebec Map" above first') + ` · Selected: #${String(webMapSelIdx + 1).padStart(2, '0')} ${sc.name} (${sc.abbr}) at (${sc.x}, ${sc.y}) — Click map to move pin.`;
+  }
+  img('./quebec_base_map.png').then(im => { baseIm = im; drawMap(); }).catch(() => drawMap());
+
+  cv.onclick = e => {
+    const r = cv.getBoundingClientRect();
+    const sx = Math.max(24, Math.min(230, Math.round((e.clientX - r.left) * 256 / r.width)));
+    const sy = Math.max(64, Math.min(160, Math.round((e.clientY - r.top) * 240 / r.height)));
+    const c = cities[webMapSelIdx]; c.x = sx; c.y = sy;
+    writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y);
+    drawMap(); drawList();
+    status(`Moved ${c.name} pin to (${sx}, ${sy}) in ROM.`, 'ok');
+  };
+
+  const p1Sel = E('select'), p2Sel = E('select');
+  cities.forEach(c => {
+    const o1 = E('option', '', `${String(c.index + 1).padStart(2, '0')} · ${c.name}`); o1.value = c.index; p1Sel.append(o1);
+    const o2 = E('option', '', `${String(c.index + 1).padStart(2, '0')} · ${c.name}`); o2.value = c.index; p2Sel.append(o2);
+  });
+  p1Sel.value = String(def1); p2Sel.value = String(def2);
+  p1Sel.onchange = () => { def1 = +p1Sel.value; rom[16 + 0x1C9CB] = def1; webMapSelIdx = def1; drawMap(); drawList(); };
+  p2Sel.onchange = () => { def2 = +p2Sel.value; rom[16 + 0x1C9CF] = def2; drawMap(); drawList(); };
+
+  const searchInp = E('input'); searchInp.placeholder = 'Filter cities (e.g. MONTREAL, QUEBEC, GASPE, THETFORD...)'; searchInp.value = webMapFilter;
+  const list = E('div', 'qc-city-list');
+  function drawList() {
+    list.replaceChildren();
+    for (const c of cities) {
+      if (webMapFilter && !c.name.toUpperCase().includes(webMapFilter) && !c.abbr.toUpperCase().includes(webMapFilter)) continue;
+      const row = E('div', 'qc-city-row' + (c.index === webMapSelIdx ? ' active' : ''));
+      const nInp = E('input'); nInp.value = c.name; nInp.maxLength = 14;
+      nInp.onchange = () => { c.name = nInp.value.toUpperCase(); writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); drawMap(); status(`Renamed #${c.index + 1} to ${c.name}`, 'ok'); };
+      const aInp = E('input'); aInp.value = c.abbr; aInp.maxLength = 2;
+      aInp.onchange = () => { c.abbr = aInp.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2); writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); };
+      const xInp = E('input'); xInp.type = 'number'; xInp.min = 24; xInp.max = 230; xInp.value = c.x;
+      xInp.onchange = () => { c.x = +xInp.value || c.x; writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); drawMap(); };
+      const yInp = E('input'); yInp.type = 'number'; yInp.min = 64; yInp.max = 160; yInp.value = c.y;
+      yInp.onchange = () => { c.y = +yInp.value || c.y; writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); drawMap(); };
+      row.append(E('span', 'pill', String(c.index + 1).padStart(2, '0')), nInp, aInp, xInp, yInp, btn('📍', () => { webMapSelIdx = c.index; drawMap(); drawList(); }, c.index === webMapSelIdx ? 'primary' : ''));
+      list.append(row);
+    }
+  }
+  searchInp.oninput = () => { webMapFilter = searchInp.value.trim().toUpperCase(); drawList(); };
+  drawList();
+
+  main.append(panel('STEP 1 — Apply Built-in Quebec Map & 50 Cities Patch', add(E('div', 'actionbar'), applyQcBtn, btn('⬇ Download patched ROM', () => $('#build').click()))));
+  main.append(panel('STEP 2 — Interactive Map & 50 Editable Cities',
+    add(E('div', 'qc-studio'),
+      add(E('div'), add(E('div', 'previewbox'), cv), info, add(E('div', 'half'), add(E('div', 'field'), E('label', '', 'Default 1P City'), p1Sel), add(E('div', 'field'), E('label', '', 'Default 2P City'), p2Sel))),
+      add(E('div'), add(E('div', 'field'), E('label', '', 'Search & Edit 50 Cities (Name 14 chars · Abbr 2 · X · Y · Pin)'), searchInp), list)
+    )
+  ));
+}
+
+function namesPage() {
+  main.append(title('50 Cities & State Names (Online)', 'Edit all 50 region/city names (up to 14 characters) and 2-letter victory abbreviations directly in the loaded ROM, synced with the Quebec Map studio.'));
+  if (!rom) { main.append(E('p', 'warn', 'Load a .nes ROM first.')); return; }
+  const cities = readRomCities(rom);
+  const q = E('input'); q.placeholder = 'Filter names or abbreviations...';
+  const list = E('div', 'list');
+  function draw() {
+    const f = q.value.trim().toUpperCase();
+    list.replaceChildren();
+    for (const c of cities) {
+      if (f && !c.name.toUpperCase().includes(f) && !c.abbr.toUpperCase().includes(f)) continue;
+      const nInp = E('input'); nInp.value = c.name; nInp.maxLength = 14;
+      nInp.onchange = () => { c.name = nInp.value.toUpperCase(); writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); status(`Updated #${c.index + 1}: ${c.name}`, 'ok'); };
+      const aInp = E('input'); aInp.value = c.abbr; aInp.maxLength = 2;
+      aInp.onchange = () => { c.abbr = aInp.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2); writeRomCity(rom, c.index, c.name, c.abbr, c.x, c.y); };
+      list.append(add(E('div', 'team-row'), add(E('div'), E('b', '', `${String(c.index + 1).padStart(2, '0')} · ${c.name}`), E('div', 'hint', `Pin (${c.x}, ${c.y})`)), nInp, aInp));
+    }
+  }
+  q.oninput = draw; draw();
+  main.append(add(E('div', 'field'), E('label', '', 'Filter'), q), panel('50 Regions / Quebec Cities (Synced with Map)', list));
+}
+
+function render(){ main.replaceChildren(); if(page==='home') home(); else if(page==='stages') stagesPage(); else if(page==='sprites') spritesPage(); else if(page==='map') mapPage(); else if(page==='names') namesPage(); else if(page==='chr') chrPage(); else if(page==='music') musicPage(); else if(page==='patcher') patcherPage(); else { main.append(title('Page','Use the menu on the left.')); } }
 
 // ROM loading
 $('#romFile').onchange=async(e)=>{

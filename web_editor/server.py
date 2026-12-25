@@ -553,18 +553,25 @@ def build_project(project):
         rom,r=apply_prg(ORIGINAL,rom,as_dict(project,"prg"),project.get("expert") is True);rules=merge_rules(rules,r)
         if isinstance(qcfg,dict) and qcfg.get("enabled"):
             from quebec_map import apply_quebec_map
-            before_q=rom
             rom,quebec_report=apply_quebec_map(rom,cities=qcfg.get("cities"),default_1p=qcfg.get("default_1p"),default_2p=qcfg.get("default_2p"),title=qcfg.get("title") or "CHOIX DE RÉGION")
-            q_rules=[]
+            # Guardrail: rebuild rule coverage for any byte that now differs from ORIGINAL
+            # and is not yet covered by existing rules (prevents "Modification interdite 0x..."
+            # whenever quebec_map overlaps partial edits from teams/affiliations/screens).
+            covered=bytearray(len(rom))
+            for r in rules:
+                a=max(0,r["start"]); b=min(len(rom),r["end"])
+                if a<b: covered[a:b]=b"\x01"*(b-a)
             qi=0; qn=len(rom)
             while qi<qn:
-                if before_q[qi]==rom[qi]:qi+=1;continue
+                if ORIGINAL[qi]==rom[qi] or covered[qi]:
+                    qi+=1; continue
                 qj=qi+1
-                while qj<qn and before_q[qj]!=rom[qj]:qj+=1
-                q_rules.append({"start":qi,"end":qj,"category":"quebec_map","source_rule":"quebec_map"})
+                while qj<qn and ORIGINAL[qj]!=rom[qj] and not covered[qj]:
+                    qj+=1
+                rules.append({"start":qi,"end":qj,"category":"quebec_map","source_rule":"quebec_map"})
                 qi=qj
-            # Merge cleanly without raising overlap errors on map/state ranges replaced by quebec_map
-            rules=[x for x in rules if not any(max(x["start"],q["start"])<min(x["end"],q["end"]) for q in q_rules)]+q_rules
+            # Also drop any old rule whose bytes were reverted back to ORIGINAL
+            rules=[r for r in rules if any(ORIGINAL[k]!=rom[k] for k in range(r["start"],min(r["end"],len(rom))))]
         report=diff(ORIGINAL,rom,rules);patch=ips(ORIGINAL,rom,report)
         if panorama_reports:report["panoramas"]=panorama_reports
         if quebec_report:report["quebec_map"]=quebec_report
