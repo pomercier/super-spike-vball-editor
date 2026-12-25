@@ -36,27 +36,108 @@ function attrAddr(x,y){return (Math.floor(x/32))*1024 + 960 + Math.floor(y/4)*8 
 function attrShift(x,y){return (Math.floor((y%4)/2))*4 + (Math.floor((x%4)/2))*2;}
 function palIndex(nt,x,y){return (nt[attrAddr(x,y)] >> attrShift(x,y)) & 3;}
 
+function isMMC3Split(romBytes, stageId){
+  const m = (window.SPIKE_DATA.mmc3||{})[stageId];
+  if(!m || romBytes.length < 16+0x20000+262144) return false;
+  if(romBytes[5] !== 0x20) return false;
+  // IRQ vector points to $FF84
+  if(romBytes[16+0x1FF81]!==0x4C || romBytes[16+0x1FF82]!==0x84 || romBytes[16+0x1FF83]!==0xFF) return false;
+  const chrBase = romBytes[16 + 0x16100 + m.stage_idx];
+  return chrBase >= 128;
+}
+
 function renderStageFromRom(s, romBytes){
-  const nt=new Uint8Array(2048);
-  // decode RLE streams using original stream decoded data as baseline? easier: use stored decoded_hex then apply no-op.
-  // For actual ROM state, decode from ROM pointers.
-  let root=true;
-  for(const c of s.nametable.streams){
-    if(root){
-      const dst=parseInt(c.ppu_offset_hex,16);
-      const cpu=parseInt(c.cpu_pointer_hex,16);
-      const plain=decodeRLE(romBytes, cpu, [2,3,14,15], dst);
-      nt.set(plain.slice(0, 0x800 - (dst-0x2000)), dst-0x2000);
-    }
-    root = (bytesFromHex(c.chain_hex)[2]===0);
+  const m = (window.SPIKE_DATA.mmc3||{})[s.id];
+  if(m && isMMC3Split(romBytes, s.id)){
+    return renderMMC3Stage(s, romBytes, m);
   }
-  const banks=s.chr_banks.background_1k_banks;
+  const nt=new Uint8Array(2048);
+  // Read descriptor from ROM (real state)
+  const descOff = (m ? m.desc : (s.stage_descriptor_prg_offset || 0));
+  if(descOff){
+    let pos = descOff + 5;
+    while(romBytes[16+pos] !== 0xFF){
+      const ppu = romBytes[16+pos] | (romBytes[16+pos+1]<<8);
+      const cpu = romBytes[16+pos+2] | (romBytes[16+pos+3]<<8);
+      const plain = decodeRLE(romBytes, cpu, [2,3,14,15], ppu);
+      const dst = ppu - 0x2000;
+      nt.set(plain.slice(0, Math.max(0, 0x800 - dst)), dst);
+      pos += 4;
+      if(pos > descOff + 200) break;
+    }
+  } else {
+    // fallback to layout pointers
+    let root=true;
+    for(const c of s.nametable.streams){
+      if(root){
+        const dst=parseInt(c.ppu_offset_hex,16);
+        const cpu=parseInt(c.cpu_pointer_hex,16);
+        const plain=decodeRLE(romBytes, cpu, [2,3,14,15], dst);
+        nt.set(plain.slice(0, Math.max(0,0x800 - (dst-0x2000))), dst-0x2000);
+      }
+      root = (bytesFromHex(c.chain_hex)[2]===0);
+    }
+  }
+  const banks=s.chr_banks.background_1k_banks.slice();
+  // LA special case
+  if(s.id==='los_angeles'){
+    const tableOff = 16 + 0x1D000 + (0xD2D1 - 0xC000);
+    const v=[romBytes[tableOff], romBytes[tableOff+1]];
+    if(v[0]===100 && v[1]===101){ banks[2]=v[0]; banks[3]=v[1]; }
+  }
   const chrOff=16+131072;
   const tiles=new Uint8Array(4096);
-  for(let i=0;i<4;i++){ tiles.set(romBytes.slice(chrOff+banks[i]*1024, chrOff+banks[i]*1024+1024), i*1024); }
+  for(let i=0;i<4;i++){ const b=banks[i]; const start=chrOff+b*1024; if(start+1024<=romBytes.length) tiles.set(romBytes.slice(start,start+1024), i*1024); }
   const palOff=16+parseInt(s.palettes.prg_offset_hex,16);
   const pal=romBytes.slice(palOff,palOff+16);
   return renderNametable(nt, tiles, pal);
+}
+
+function renderMMC3Stage(s, romBytes, m){
+  const nt=new Uint8Array(2048);
+  const prg = romBytes.slice(16, 16+131072);
+  const descOff = m.desc;
+  const stIdx = s.stage_indices[0];
+  const rleBank = prg[0x1C000 + (0xD2C0 - 0xC000) + stIdx] || 3;
+  const chrBase = prg[0x16100 + stIdx];
+  const chrOff = 16+131072;
+  // read descriptor
+  let pos = descOff + 5;
+  while(prg[pos] !== 0xFF){
+    const ppu = prg[pos] | (prg[pos+1]<<8);
+    const cpu = prg[pos+2] | (prg[pos+3]<<8);
+    const banks = (cpu >= 0xA000) ? [2, rleBank, 14, 15] : [2, 3, 14, 15];
+    const plain = decodeRLE(romBytes, cpu, banks, ppu);
+    const dst = ppu - 0x2000;
+    nt.set(plain.slice(0, Math.max(0, 0x800 - dst)), dst);
+    pos += 4;
+    if(pos > descOff + 200) break;
+  }
+  // palette
+  const palOff = 16 + parseInt(s.palettes.prg_offset_hex,16);
+  const pal = romBytes.slice(palOff, palOff+16);
+  // R2-R5 original banks from descriptor
+  const b0 = prg[descOff], b1 = prg[descOff+1], b2 = prg[descOff+2], b3 = prg[descOff+3];
+  // 4-band render
+  const bands = [
+    [0,48,   [b0,b1,b2,b3]],
+    [48,72,  [chrBase+4, chrBase+5, b2, b3]],
+    [72,96,  [chrBase+2, chrBase+3, b2, b3]],
+    [96,240, [chrBase+0, chrBase+1, b2, b3]],
+  ];
+  const img=makeImageData(512,240);
+  for(const [y0,y1,bquad] of bands){
+    const tiles=new Uint8Array(4096);
+    for(let i=0;i<4;i++){ const b=bquad[i]; const start=chrOff+b*1024; if(start+1024<=romBytes.length) tiles.set(romBytes.slice(start,start+1024), i*1024); }
+    const bandImg = renderNametable(nt, tiles, pal);
+    // copy rows y0..y1
+    for(let y=y0;y<y1;y++){
+      const rowStart = y*512*4;
+      const rowEnd = rowStart + 512*4;
+      img.data.set(bandImg.data.slice(rowStart,rowEnd), rowStart);
+    }
+  }
+  return img;
 }
 
 function renderNametable(nt, tiles, pal){
