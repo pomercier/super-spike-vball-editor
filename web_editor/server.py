@@ -116,17 +116,53 @@ def decode_team_from_rom(rom,t):
     name=" / ".join(parts) if parts else t["original_display_name"]
     return name,abbr
 
-def decode_affiliation_from_rom(rom,a):
-    off=16+int(a["prg_offset_hex"],16)
+STATE_EXT_CHAR={0x48:" ",0xEA:".",0xEF:"'",0xF4:"-",0xF6:"É",0xEB:"È",0xF5:"Î",0xED:"Ô"}
+def decode_affiliation_from_rom(rom,a,idx=None):
+    if idx is not None and 0<=idx<50:
+        ptr_off=16+0x1D50C+2*(0x14+idx)
+        cpu=rom[ptr_off]|(rom[ptr_off+1]<<8)
+        off=16+0x1C000+(cpu-0xC000) if 0xC000<=cpu<=0xFFFF else 16+int(a["prg_offset_hex"],16)
+    else:
+        off=16+int(a["prg_offset_hex"],16)
     raw=rom[off:off+14]
-    if all(b==0x48 or 0xc0<=b<=0xd9 for b in raw):
-        name="".join(" " if b==0x48 else chr(65+b-0xc0) for b in raw).rstrip()
+    if all(b in STATE_EXT_CHAR or 0xc0<=b<=0xd9 for b in raw):
+        name="".join(STATE_EXT_CHAR[b] if b in STATE_EXT_CHAR else chr(65+b-0xc0) for b in raw).rstrip()
     else:
         name=a["original_text"]
-    aoff=16+int(a["abbreviation_prg_offset_hex"],16)
+    aoff=16+(0x1DD59+3*idx if idx is not None and 0<=idx<50 else int(a["abbreviation_prg_offset_hex"],16))
     araw=rom[aoff:aoff+2]
     abbr=araw.decode("ascii") if all(65<=b<=90 for b in araw) else a["original_abbreviation"]
     return name,abbr
+
+def live_cursor_positions(rom):
+    pos={}
+    for k,v in MAP["cursor_positions"].items():
+        i=int(k); off=16+0x1D41D+2*i
+        pos[k]={**v,"y":rom[off],"x":rom[off+1]}
+    return pos
+
+def live_screen_preview(rom, ctx):
+    try:
+        return screen_preview(rom, ctx)
+    except Exception:
+        # Handle relocated Bank 2 screen descriptor streams (e.g. Québec map mod)
+        from inventory_maps import render as map_render
+        prg=rom[16:16+131072]
+        nt=bytearray.fromhex(ctx["nametable_hex"])
+        desc_off = 0x42F7 if ctx["id"]=="p3_state_probe_states" else None
+        if desc_off is not None:
+            pos=desc_off+5
+            while pos<len(prg) and prg[pos]!=0xFF:
+                ppu=prg[pos]|(prg[pos+1]<<8); cpu=prg[pos+2]|(prg[pos+3]<<8)
+                plain,_=decode_stream(prg,cpu,[2,3,14,15],ppu)
+                rel=ppu-ctx["page"]
+                if 0<=rel<1024:
+                    n=min(len(plain),1024-rel)
+                    nt[rel:rel+n]=plain[:n]
+                pos+=4
+            pal_off=16+int(ctx["palette_prg_offset_hex"],16)
+            return map_render(bytes(nt), ctx["banks"], rom[pal_off:pal_off+16], rom)
+        raise
 
 def bank_usage(rom=None):
     data=ACTIVE_ROM["rom"] if rom is None else rom
@@ -249,8 +285,8 @@ def catalog():
         real_name,real_abbr=decode_team_from_rom(rom,t)
         teams.append({"id":t["id"],"name":real_name,"original_name":t["original_display_name"],"category":t["category"],"limits":[o.get("max_tile_columns",o["max_bytes"]) for o in occ],"allowed":next((o.get("allowed_characters") for o in occ if o.get("allowed_characters")),None),"abbreviation":real_abbr,"original_abbreviation":next((o["original_text"] for o in t["occurrences"] if o["context"]=="victory"),None)})
     aff=[]
-    for a in TEAM["affiliations"]:
-        rname,rabbr=decode_affiliation_from_rom(rom,a)
+    for idx_a,a in enumerate(TEAM["affiliations"]):
+        rname,rabbr=decode_affiliation_from_rom(rom,a,idx_a if ACTIVE_ROM["sha"]!=SHA else None)
         aff.append({"id":a["id"],"name":rname,"original_name":a["original_text"],"abbr":rabbr,"original_abbr":a["original_abbreviation"]})
     from mmc3_stage_engine import is_mmc3_stage_supported,is_mmc3_split_stage_in_rom,MMC3_STAGES
     stages=[]
@@ -268,7 +304,7 @@ def catalog():
             poff=16+int(p["prg_offset_hex"],16)
             pals.append({**p,"current_hex":rom[poff:poff+16].hex()})
         groups.append({"id":g["id"],"name":g["name"],"rect":g["rect_tiles"],"slots":len(g["safe_tiles"]),"editable_tiles":[t["tile_id"] for t in g["safe_tiles"]],"palettes":pals,"contexts":[{"id":c["id"],"oam":c["oam_shadow_active"]} for c in g["contexts"]]})
-    return jsonify(sha=SHA,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=chr_bank_count(rom),teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(rom),cursor_positions=MAP["cursor_positions"])
+    return jsonify(sha=SHA,rom_sha=ACTIVE_ROM["sha"],rom_name=ACTIVE_ROM["name"],is_original=ACTIVE_ROM["sha"]==SHA,chr_bank_count=chr_bank_count(rom),teams=teams,affiliations=aff,stages=stages,groups=groups,palette=PALETTE,bank_usage=bank_usage(rom),cursor_positions=live_cursor_positions(rom))
 def png_response(im):
     f=io.BytesIO();im.save(f,format="PNG");f.seek(0);return send_file(f,mimetype="image/png")
 def bank_image(rom,b,indices=False):
@@ -305,11 +341,11 @@ def resource(kind,ident,variant):
         if g is None:raise ValueError("Écran inconnu")
         paths={"ref":g["reference_png"],"mask":g["mask_png"],"sheet":g["sheet_png"],"template":g["template_png"]}
         if variant=="ref" and ACTIVE_ROM["sha"]!=SHA:
-            return png_response(screen_preview(ACTIVE_ROM["rom"],g["contexts"][0]))
+            return png_response(live_screen_preview(ACTIVE_ROM["rom"],g["contexts"][0]))
         if variant.startswith("context-"):
             c=next((x for x in g["contexts"] if x["id"]==variant[8:]),None)
             if c is None:raise ValueError("Contexte inconnu")
-            return png_response(screen_preview(ACTIVE_ROM["rom"],c))
+            return png_response(live_screen_preview(ACTIVE_ROM["rom"],c))
     else:raise ValueError("Type de ressource inconnu")
     if variant not in paths:raise ValueError("Variante inconnue")
     return send_file(ROOT/paths[variant],mimetype="image/png")
