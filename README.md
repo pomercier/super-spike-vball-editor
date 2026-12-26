@@ -1,6 +1,20 @@
-# Super Spike V'Ball — NES ROM Editor (Spike Studio)
+# Super Spike V'Ball — NES ROM Editor (Spike Studio DX)
 
-Local + web editor for modifying **Super Spike V'Ball (NES, MMC3 / 2C02)** while preserving real-hardware compatibility.
+Local + web editor for modifying **Super Spike V'Ball (NES, MMC3 / 2C02)** while preserving 100% real physical NES hardware compatibility.
+
+## Modified Gameplay Showcase (Captured Live in FCEUX)
+
+| Quebec Map & 50 Cities (`CHOIX DE REGION`) | Colosses (Daytona · 4-Band MMC3) | Canadiens (Chicago · 4-Band MMC3) |
+| :---: | :---: | :---: |
+| ![Quebec Map 50 Cities](docs/screenshots/quebec_map_select.png) | ![Colosses Gameplay](docs/screenshots/stage_0_colosses.png) | ![Canadiens Gameplay](docs/screenshots/stage_2_canadiens.png) |
+
+| Super Mario (Los Angeles · 4-Band MMC3) | Vice City (Hawaii · 4-Band MMC3) | Springfield (US Navy · 4-Band MMC3) |
+| :---: | :---: | :---: |
+| ![Mario Gameplay](docs/screenshots/stage_4_mario.png) | ![Vice City Gameplay](docs/screenshots/stage_5_vice_city.png) | ![Springfield Gameplay](docs/screenshots/stage_10_springfield.png) |
+
+| Black Lake (USSR · 4-Band MMC3) |
+| :---: |
+| ![Black Lake Gameplay](docs/screenshots/stage_11_black_lake.png) |
 
 ## What this is
 
